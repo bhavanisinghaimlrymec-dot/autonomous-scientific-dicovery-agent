@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Research",
+  "description": "Autonomous multimodal scientific discovery agent that scrapes ArXiv preprints, formulates testable hypotheses, executes Python experiments in an isolated sandbox, optimizes exploration via reinforcement learning, and synthesizes publication-ready research drafts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
