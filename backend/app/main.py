@@ -1,0 +1,128 @@
+"""FastAPI application factory for the Meridian Research Python backend."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.config import get_settings
+from app.routers import agent, arxiv, health, rl, sandbox
+from app.security import (
+    RateLimitExceeded,
+    build_rate_limit_response,
+    resolve_request_id,
+)
+
+load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("meridian.api")
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+
+    app = FastAPI(
+        title="Meridian Research API",
+        description=(
+            "Python backend for autonomous scientific discovery: ArXiv retrieval, "
+            "Gemini Interactions API orchestration, UCB1/Softmax RL bandit policy, "
+            "and isolated Python 3.11 experiment execution."
+        ),
+        version="1.0.0",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Request-Id"],
+    )
+
+    @app.middleware("http")
+    async def request_context_middleware(request: Request, call_next):
+        req_id = resolve_request_id(request)
+        request.state.request_id = req_id
+
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit():
+            if int(content_length) > settings.max_request_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"error": "Request payload exceeds the maximum allowed size."},
+                    headers={"X-Request-Id": req_id},
+                )
+
+        start = time.monotonic()
+        response = await call_next(request)
+        duration_ms = int((time.monotonic() - start) * 1000)
+
+        response.headers["X-Request-Id"] = req_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-DNS-Prefetch-Control"] = "off"
+
+        rl_headers = getattr(request.state, "rate_limit_headers", None)
+        if isinstance(rl_headers, dict):
+            for k, v in rl_headers.items():
+                response.headers[k] = v
+
+        if request.url.path != "/api/health":
+            logger.info(
+                "%s %s %s %dms req=%s",
+                request.method,
+                request.url.path,
+                response.status_code,
+                duration_ms,
+                req_id,
+            )
+        return response
+
+    @app.exception_handler(RateLimitExceeded)
+    async def handle_rate_limit(_request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        return build_rate_limit_response(exc)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Invalid request payload.", "details": exc.errors()},
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": str(exc.detail)},
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        req_id = getattr(request.state, "request_id", "-")
+        logger.exception("Unhandled error req=%s: %s", req_id, exc)
+        return JSONResponse(
+            status_code=500,
+            content={"error": "Internal server error."},
+        )
+
+    app.include_router(health.router)
+    app.include_router(arxiv.router)
+    app.include_router(agent.router)
+    app.include_router(sandbox.router)
+    app.include_router(rl.router)
+
+    return app
+
+
+app = create_app()
