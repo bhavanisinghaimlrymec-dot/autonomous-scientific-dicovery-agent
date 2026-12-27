@@ -1,15 +1,12 @@
-import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 import { HistoryChart, PolicyChart } from "@/components/charts/Charts"
 import { PageHeader } from "@/components/layout/PageHeader"
 import { MetricTable, StatusBadge, VerdictBadge } from "@/components/research/Blocks"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardBody, CardHeader } from "@/components/ui/card"
 import { Callout, EmptyState, Skeleton } from "@/components/ui/feedback"
-import { api, errorMessage } from "@/services/api"
 import { useWorkspace } from "@/store/workspace"
-import type { HealthResponse } from "@/types/api"
-import { usePreferences } from "@/store/preferences"
 import { formatDuration, formatScore, formatTime, sessionTitle } from "@/utils/format"
 
 export function DashboardPage() {
@@ -17,32 +14,9 @@ export function DashboardPage() {
   const activities = useWorkspace((state) => state.activities)
   const catalog = useWorkspace((state) => state.catalog)
   const catalogError = useWorkspace((state) => state.catalogError)
-  const apiBaseUrl = usePreferences((state) => state.apiBaseUrl)
-  const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [healthError, setHealthError] = useState<string | null>(null)
-  const [healthLoading, setHealthLoading] = useState(true)
-
-  useEffect(() => {
-    let cancel = false
-    setHealthLoading(true)
-    api
-      .health()
-      .then((data) => {
-        if (!cancel) {
-          setHealth(data)
-          setHealthError(null)
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancel) setHealthError(errorMessage(error))
-      })
-      .finally(() => {
-        if (!cancel) setHealthLoading(false)
-      })
-    return () => {
-      cancel = true
-    }
-  }, [apiBaseUrl])
+  const health = useWorkspace((state) => state.health)
+  const healthError = useWorkspace((state) => state.healthError)
+  const healthLoading = useWorkspace((state) => state.healthLoading)
 
   const papers = new Set(sessions.flatMap((session) => session.papers.map((paper) => paper.arxivId))).size
   const active = sessions.filter((session) => session.status === "running").length
@@ -61,6 +35,16 @@ export function DashboardPage() {
         kicker="Overview"
         title="Discovery workspace"
         description="Counts below come from sessions stored in this browser and from live health and policy calls. The API does not persist projects."
+        actions={
+          <>
+            <Link to="/sandbox">
+              <Button variant="outline">Python Sandbox</Button>
+            </Link>
+            <Link to="/research">
+              <Button>New Research Session</Button>
+            </Link>
+          </>
+        }
       />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Research sessions" value={String(sessions.length)} hint="Local workspace" />
@@ -69,122 +53,148 @@ export function DashboardPage() {
         <Stat label="Sandbox runs" value={String(experiments)} hint={`${reports} manuscripts drafted`} />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,0.8fr)]">
-        <Card>
-          <CardHeader title="Recent activity" description="Recorded API calls from this browser." />
-          <CardBody>
-            {activities.length === 0 ? (
-              <EmptyState title="No API activity yet" body="Create a research session to retrieve papers and initialize the exploration policy." />
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>When</th>
-                      <th>Call</th>
-                      <th>Status</th>
-                      <th>Duration</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activities.slice(0, 8).map((event) => (
-                      <tr key={event.id}>
-                        <td className="whitespace-nowrap text-xs text-muted-foreground">{formatTime(event.at)}</td>
-                        <td className="font-mono text-xs">
-                          {event.method} {event.path.split("?")[0]}
-                        </td>
-                        <td>
-                          <Badge tone={event.status >= 200 && event.status < 300 ? "success" : "danger"}>{event.status || "network"}</Badge>
-                        </td>
-                        <td className="font-mono text-xs">{formatDuration(event.durationMs)}</td>
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(320px,0.8fr)]">
+        <div className="min-w-0">
+          <Card>
+            <CardHeader title="Recent activity" description="Recorded API calls from this browser." />
+            <CardBody>
+              {activities.length === 0 ? (
+                <EmptyState
+                  title="No API activity yet"
+                  body="Create a research session to retrieve papers and initialize the exploration policy."
+                  action={
+                    <Link to="/research">
+                      <Button size="sm">Create Session</Button>
+                    </Link>
+                  }
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>When</th>
+                        <th>Call</th>
+                        <th>Status</th>
+                        <th>Duration</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </CardBody>
-        </Card>
+                    </thead>
+                    <tbody>
+                      {activities.slice(0, 8).map((event) => (
+                        <tr key={event.id}>
+                          <td className="whitespace-nowrap text-xs text-muted-foreground">{formatTime(event.at)}</td>
+                          <td className="font-mono text-xs">
+                            {event.method} {event.path.split("?")[0]}
+                          </td>
+                          <td>
+                            <Badge tone={event.status >= 200 && event.status < 300 ? "success" : "danger"}>{event.status || "network"}</Badge>
+                          </td>
+                          <td className="font-mono text-xs">{formatDuration(event.durationMs)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        </div>
 
-        <Card>
-          <CardHeader title="System health" description="GET /api/health" />
-          <CardBody className="space-y-3">
-            {healthLoading ? (
-              <div className="space-y-2">
-                <Skeleton className="h-4 w-32" />
-                <Skeleton className="h-4 w-48" />
-              </div>
-            ) : healthError ? (
-              <Callout tone="danger" title="API unreachable">
-                {healthError} The interface is ready. Start the backend when you want live data.
-              </Callout>
-            ) : (
-              <dl className="space-y-2 text-sm">
-                <Row label="Status" value={health?.ok ? "ok" : "not ok"} />
-                <Row label="Model" value={health?.model || "—"} />
-                <Row label="Runtime" value={health?.runtime || "Not returned by this server"} />
-                <Row label="Timestamp" value={formatTime(health?.timestamp)} />
-              </dl>
-            )}
-            {catalogError ? (
-              <Callout tone="warning" title="Strategy catalog unavailable">
-                {catalogError}
-              </Callout>
-            ) : (
-              <div className="space-y-2">
-                <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Strategies</div>
-                {(catalog?.strategies ?? []).map((strategy) => (
-                  <div key={strategy.id} className="text-sm">
-                    <div className="font-medium">{strategy.label}</div>
-                    <div className="text-xs text-muted-foreground">{strategy.description}</div>
-                  </div>
-                ))}
-                {!catalog && !catalogError ? <Skeleton className="h-16" /> : null}
-              </div>
-            )}
-          </CardBody>
-        </Card>
+        <div className="min-w-0">
+          <Card>
+            <CardHeader title="System health" description="GET /api/health" />
+            <CardBody className="space-y-3">
+              {healthLoading ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-32" />
+                  <Skeleton className="h-4 w-48" />
+                </div>
+              ) : healthError ? (
+                <Callout tone="danger" title="API unreachable">
+                  {healthError} The interface is ready. Start the backend when you want live data.
+                </Callout>
+              ) : (
+                <dl className="space-y-2 text-sm">
+                  <Row label="Status" value={health?.ok ? "ok" : "not ok"} />
+                  <Row label="Model" value={health?.model || "—"} />
+                  <Row label="Runtime" value={health?.runtime || "Not returned by this server"} />
+                  <Row label="Timestamp" value={formatTime(health?.timestamp)} />
+                </dl>
+              )}
+              {catalogError ? (
+                <Callout tone="warning" title="Strategy catalog unavailable">
+                  {catalogError}
+                </Callout>
+              ) : (
+                <div className="space-y-2">
+                  <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Strategies</div>
+                  {(catalog?.strategies ?? []).map((strategy) => (
+                    <div key={strategy.id} className="text-sm">
+                      <div className="font-medium">{strategy.label}</div>
+                      <div className="text-xs text-muted-foreground">{strategy.description}</div>
+                    </div>
+                  ))}
+                  {!catalog && !catalogError ? <Skeleton className="h-16" /> : null}
+                </div>
+              )}
+            </CardBody>
+          </Card>
+        </div>
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
-        <Card>
-          <CardHeader title="Latest experiment" description="Most recent sandbox result in this workspace." />
-          <CardBody>
-            {!latest ? (
-              <EmptyState title="No experiments yet" body="Run an iteration from a research session after the backend is available." />
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link className="font-medium hover:underline" to={`/research/${latest.session.id}`}>
-                    {sessionTitle(latest.session.query)}
-                  </Link>
-                  <StatusBadge status={latest.iteration.sandbox?.success ? "completed" : "error"} />
-                  <VerdictBadge verdict={latest.iteration.reward?.verdict} />
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <div className="min-w-0">
+          <Card>
+            <CardHeader title="Latest experiment" description="Most recent sandbox result in this workspace." />
+            <CardBody>
+              {!latest ? (
+                <EmptyState
+                  title="No experiments yet"
+                  body="Run an iteration from a research session after the backend is available."
+                  action={
+                    <Link to="/research">
+                      <Button size="sm" variant="outline">
+                        Open Research Workbench
+                      </Button>
+                    </Link>
+                  }
+                />
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link className="font-medium hover:underline" to={`/research/${latest.session.id}`}>
+                      {sessionTitle(latest.session.query)}
+                    </Link>
+                    <StatusBadge status={latest.iteration.sandbox?.success ? "completed" : "error"} />
+                    <VerdictBadge verdict={latest.iteration.reward?.verdict} />
+                  </div>
+                  <p className="text-sm text-muted-foreground">{latest.iteration.hypothesis?.title || "Hypothesis not stored."}</p>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <Mini label="Duration" value={formatDuration(latest.iteration.sandbox?.durationMs)} />
+                    <Mini label="Reward" value={formatScore(latest.iteration.reward?.total)} />
+                    <Mini label="Exit" value={latest.iteration.sandbox?.exitCode == null ? "—" : String(latest.iteration.sandbox.exitCode)} />
+                  </div>
+                  <MetricTable metrics={latest.iteration.sandbox?.metrics ?? {}} />
                 </div>
-                <p className="text-sm text-muted-foreground">{latest.iteration.hypothesis?.title || "Hypothesis not stored."}</p>
-                <div className="grid grid-cols-3 gap-2 text-xs">
-                  <Mini label="Duration" value={formatDuration(latest.iteration.sandbox?.durationMs)} />
-                  <Mini label="Reward" value={formatScore(latest.iteration.reward?.total)} />
-                  <Mini label="Exit" value={latest.iteration.sandbox?.exitCode == null ? "—" : String(latest.iteration.sandbox.exitCode)} />
+              )}
+            </CardBody>
+          </Card>
+        </div>
+        <div className="min-w-0">
+          <Card>
+            <CardHeader title="Policy trajectory" description="Returned by evaluate-rl and rl/init. Nothing is estimated here." />
+            <CardBody>
+              {latestPolicy ? (
+                <div className="space-y-4">
+                  <HistoryChart state={latestPolicy} />
+                  <PolicyChart state={latestPolicy} />
                 </div>
-                <MetricTable metrics={latest.iteration.sandbox?.metrics ?? {}} />
-              </div>
-            )}
-          </CardBody>
-        </Card>
-        <Card>
-          <CardHeader title="Policy trajectory" description="Returned by evaluate-rl and rl/init. Nothing is estimated here." />
-          <CardBody>
-            {latestPolicy ? (
-              <div className="space-y-4">
-                <HistoryChart state={latestPolicy} />
-                <PolicyChart state={latestPolicy} />
-              </div>
-            ) : (
-              <EmptyState title="No policy state" body="Initializing a session calls POST /api/rl/init and stores the returned bandit state." />
-            )}
-          </CardBody>
-        </Card>
+              ) : (
+                <EmptyState title="No policy state" body="Initializing a session calls POST /api/rl/init and stores the returned bandit state." />
+              )}
+            </CardBody>
+          </Card>
+        </div>
       </div>
 
       <Card className="mt-4">

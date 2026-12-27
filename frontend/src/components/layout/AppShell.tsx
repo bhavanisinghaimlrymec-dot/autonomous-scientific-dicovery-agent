@@ -4,31 +4,24 @@ import { Toaster } from "sonner"
 import { Sidebar } from "@/components/layout/Sidebar"
 import { Topbar } from "@/components/layout/Topbar"
 import { ErrorBoundary } from "@/components/ui/feedback"
-import { api, errorMessage } from "@/services/api"
 import { usePreferences } from "@/store/preferences"
 import { useWorkspace } from "@/store/workspace"
 
 export function AppShell() {
   const [open, setOpen] = useState(false)
   const apiBaseUrl = usePreferences((state) => state.apiBaseUrl)
-  const setCatalog = useWorkspace((state) => state.setCatalog)
-  const setCatalogError = useWorkspace((state) => state.setCatalogError)
+  const refreshConnection = useWorkspace((state) => state.refreshConnection)
   const theme = usePreferences((state) => state.theme)
 
   useEffect(() => {
-    let cancel = false
-    api.rl
-      .strategies()
-      .then((data) => {
-        if (!cancel) setCatalog(data)
-      })
-      .catch((error: unknown) => {
-        if (!cancel) setCatalogError(errorMessage(error))
-      })
+    void refreshConnection(true)
+    const timer = window.setInterval(() => {
+      void refreshConnection(false)
+    }, 20000)
     return () => {
-      cancel = true
+      window.clearInterval(timer)
     }
-  }, [apiBaseUrl, setCatalog, setCatalogError])
+  }, [apiBaseUrl, refreshConnection])
 
   return (
     <div className="min-h-screen bg-background text-foreground">

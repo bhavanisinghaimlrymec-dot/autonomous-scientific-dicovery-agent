@@ -1,57 +1,47 @@
 import { Menu, Moon, Sun } from "lucide-react"
 import { useEffect, useState } from "react"
-import { api, errorMessage } from "@/services/api"
+import { useLocation, useNavigate } from "react-router-dom"
 import { applyTheme, usePreferences } from "@/store/preferences"
 import { sessionLabel, useWorkspace } from "@/store/workspace"
-import type { HealthResponse } from "@/types/api"
 import { Button } from "@/components/ui/button"
 import { Select } from "@/components/ui/field"
 
 export function Topbar({ onMenu }: { onMenu: () => void }) {
+  const navigate = useNavigate()
+  const location = useLocation()
   const theme = usePreferences((state) => state.theme)
   const setTheme = usePreferences((state) => state.setTheme)
-  const apiBaseUrl = usePreferences((state) => state.apiBaseUrl)
   const sessions = useWorkspace((state) => state.sessions)
   const activeSessionId = useWorkspace((state) => state.activeSessionId)
   const setActiveSession = useWorkspace((state) => state.setActiveSession)
   const activeRunId = useWorkspace((state) => state.activeRunId)
-  const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [healthError, setHealthError] = useState<string | null>(null)
+  const health = useWorkspace((state) => state.health)
+  const healthError = useWorkspace((state) => state.healthError)
+  const healthLoading = useWorkspace((state) => state.healthLoading)
   const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches)
   const dark = theme === "dark" || (theme === "system" && systemDark)
 
   useEffect(() => {
     applyTheme(theme)
     const media = window.matchMedia("(prefers-color-scheme: dark)")
-    const onChange = () => setSystemDark(media.matches)
+    const onChange = () => {
+      setSystemDark(media.matches)
+      applyTheme(theme)
+    }
     media.addEventListener("change", onChange)
     return () => media.removeEventListener("change", onChange)
   }, [theme])
 
-  useEffect(() => {
-    let cancel = false
-    const load = () => {
-      api
-        .health()
-        .then((data) => {
-          if (!cancel) {
-            setHealth(data)
-            setHealthError(null)
-          }
-        })
-        .catch((error: unknown) => {
-          if (!cancel) setHealthError(errorMessage(error))
-        })
-    }
-    load()
-    const timer = window.setInterval(load, 20000)
-    return () => {
-      cancel = true
-      window.clearInterval(timer)
-    }
-  }, [apiBaseUrl])
-
   const running = sessions.find((session) => session.id === activeRunId)
+  const statusText = running
+    ? "Run in progress"
+    : healthError
+      ? "API unreachable"
+      : healthLoading
+        ? "Checking API"
+        : health?.ok
+          ? health.model || "API ready"
+          : "API unhealthy"
 
   return (
     <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border bg-background/95 px-4 backdrop-blur">
@@ -69,9 +59,15 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
         </label>
         <Select
           id="session-switcher"
-          className="h-8 max-w-[42vw] sm:max-w-[240px]"
+          className="h-8 max-w-[42vw] truncate py-0 sm:max-w-[240px]"
           value={activeSessionId ?? ""}
-          onChange={(event) => setActiveSession(event.target.value || null)}
+          onChange={(event) => {
+            const nextId = event.target.value || null
+            setActiveSession(nextId)
+            if (nextId && location.pathname.startsWith("/research")) {
+              navigate(`/research/${nextId}`)
+            }
+          }}
         >
           <option value="">No session</option>
           {sessions.map((session) => (
@@ -81,10 +77,16 @@ export function Topbar({ onMenu }: { onMenu: () => void }) {
           ))}
         </Select>
         <div className="hidden items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-xs md:flex">
-          <span className={`h-1.5 w-1.5 rounded-full ${health?.ok && !healthError ? "bg-success" : healthError ? "bg-destructive" : "bg-muted-foreground"}`} />
-          <span className="max-w-[180px] truncate text-muted-foreground">
-            {running ? "Run in progress" : healthError ? "API unreachable" : health?.model || "Checking API"}
-          </span>
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              health?.ok && !healthError
+                ? "bg-success"
+                : healthError || (health && !health.ok)
+                  ? "bg-destructive"
+                  : "bg-muted-foreground"
+            }`}
+          />
+          <span className="max-w-[180px] truncate text-muted-foreground">{statusText}</span>
         </div>
         <Button
           variant="outline"

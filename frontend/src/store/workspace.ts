@@ -1,11 +1,13 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
+import { api, errorMessage } from "@/services/api"
 import type {
   ActivityEvent,
   ArxivCategory,
   ArxivPaper,
   ArxivSort,
   FigureContext,
+  HealthResponse,
   IterationRecord,
   ResearchSession,
   StoredFigure,
@@ -28,6 +30,9 @@ interface WorkspaceState {
   figures: StoredFigure[]
   catalog: StrategiesResponse | null
   catalogError: string | null
+  health: HealthResponse | null
+  healthError: string | null
+  healthLoading: boolean
   createSession: (input: CreateSessionInput) => string
   patchSession: (id: string, updater: (session: ResearchSession) => ResearchSession) => void
   updateIteration: (sessionId: string, iterationId: string, partial: Partial<IterationRecord>) => void
@@ -35,6 +40,7 @@ interface WorkspaceState {
   setActiveSession: (id: string | null) => void
   setActiveRun: (id: string | null) => void
   appendActivity: (event: Omit<ActivityEvent, "id" | "at">) => void
+  clearActivities: () => void
   addFigure: (figure: StoredFigure) => void
   removeFigure: (id: string) => void
   attachFigure: (figureId: string, sessionId: string) => boolean
@@ -42,15 +48,19 @@ interface WorkspaceState {
   addPapers: (sessionId: string, papers: ArxivPaper[]) => number
   setCatalog: (catalog: StrategiesResponse) => void
   setCatalogError: (message: string | null) => void
+  refreshConnection: (forceCatalog?: boolean) => Promise<void>
 }
 
 function now() {
   return new Date().toISOString()
 }
 
+let inflightConnection: Promise<void> | null = null
+let inflightToken = 0
+
 export const useWorkspace = create<WorkspaceState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       sessions: [],
       activeSessionId: null,
       activeRunId: null,
@@ -58,6 +68,9 @@ export const useWorkspace = create<WorkspaceState>()(
       figures: [],
       catalog: null,
       catalogError: null,
+      health: null,
+      healthError: null,
+      healthLoading: true,
       createSession: (input) => {
         const id = crypto.randomUUID()
         const timestamp = now()
@@ -121,6 +134,7 @@ export const useWorkspace = create<WorkspaceState>()(
         set((state) => ({
           activities: [{ ...event, id: crypto.randomUUID(), at: now() }, ...state.activities].slice(0, 200),
         })),
+      clearActivities: () => set({ activities: [] }),
       addFigure: (figure) => set((state) => ({ figures: [figure, ...state.figures].slice(0, 30) })),
       removeFigure: (id) =>
         set((state) => {
@@ -196,6 +210,34 @@ export const useWorkspace = create<WorkspaceState>()(
       },
       setCatalog: (catalog) => set({ catalog, catalogError: null }),
       setCatalogError: (catalogError) => set({ catalogError }),
+      refreshConnection: async (forceCatalog = false) => {
+        if (inflightConnection) return inflightConnection
+        const token = ++inflightToken
+        const run = (async () => {
+          try {
+            const data = await api.health()
+            set({ health: data, healthError: null, healthLoading: false })
+            if (forceCatalog || !get().catalog) {
+              try {
+                const catalog = await api.rl.strategies()
+                set({ catalog, catalogError: null })
+              } catch (catErr) {
+                set({ catalogError: errorMessage(catErr) })
+              }
+            }
+          } catch (error) {
+            const msg = errorMessage(error)
+            set({ health: null, healthError: msg, healthLoading: false })
+            if (forceCatalog || !get().catalogError) {
+              set({ catalogError: msg })
+            }
+          } finally {
+            if (inflightToken === token) inflightConnection = null
+          }
+        })()
+        inflightConnection = run
+        return run
+      },
     }),
     {
       name: "meridian-workspace",

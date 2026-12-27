@@ -294,7 +294,7 @@ export async function runNextIteration(sessionId: string) {
     if (!nextState) throw new ApiError("The critic response did not include the next policy state.", 502)
     useWorkspace.getState().updateIteration(sessionId, createdId, {
       reward,
-      scoredAt: sandbox.executedAt || null,
+      scoredAt: new Date().toISOString(),
       finishedAt: new Date().toISOString(),
       error: sandbox.success ? null : sandbox.stderr || sandbox.blockReason || "Sandbox run did not succeed.",
     })

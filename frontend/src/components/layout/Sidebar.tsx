@@ -1,8 +1,14 @@
-import { LayoutDashboard, X } from "lucide-react"
+import { FlaskConical, Image, LayoutDashboard, Settings, Terminal, X } from "lucide-react"
 import { NavLink } from "react-router-dom"
 import { cn } from "@/utils/cn"
 
-const NAV = [{ to: "/", label: "Overview", icon: LayoutDashboard }]
+const NAV = [
+  { to: "/", label: "Overview", icon: LayoutDashboard },
+  { to: "/research", label: "Research", icon: FlaskConical },
+  { to: "/figures", label: "Figures", icon: Image },
+  { to: "/sandbox", label: "Sandbox", icon: Terminal },
+  { to: "/settings", label: "Settings", icon: Settings },
+]
 
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (

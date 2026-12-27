@@ -54,6 +54,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const method = options.method ?? "GET"
   const timeoutMs = options.timeoutMs ?? 30000
   const audit = options.audit ?? !path.startsWith("/api/health")
+  if (options.signal?.aborted) {
+    return Promise.reject(new ApiError("Request cancelled.", 0))
+  }
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   const onAbort = () => controller.abort()
@@ -83,8 +86,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       }
     }
     if (!response.ok) {
-      const record = payload && typeof payload === "object" ? (payload as { error?: string; details?: unknown }) : {}
-      const message = record.error || `Request failed with HTTP ${response.status}.`
+      const record = payload && typeof payload === "object" ? (payload as { error?: unknown; detail?: unknown; details?: unknown }) : {}
+      const message =
+        (typeof record.error === "string" && record.error) ||
+        (typeof record.detail === "string" && record.detail) ||
+        `Request failed with HTTP ${response.status}.`
       if (audit) {
         useWorkspace.getState().appendActivity({
           sessionId: options.sessionId ?? null,
