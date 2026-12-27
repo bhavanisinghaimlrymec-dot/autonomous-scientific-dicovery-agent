@@ -510,7 +510,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                             "suggestedHypotheses",
                         ],
                     },
-                    thinking_level="medium",
+                    thinking_level="low",
                 )
                 analysis = extract_json_object(
                     extract_interaction_output_text(interaction), "figure analysis"
@@ -609,7 +609,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                             "targetMetrics",
                         ],
                     },
-                    thinking_level="high",
+                    thinking_level="low",
                 )
                 raw = extract_json_object(extract_interaction_output_text(interaction), "hypothesis")
                 hypothesis = {
@@ -662,7 +662,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                         },
                         "required": ["code", "rationale"],
                     },
-                    thinking_level="high",
+                    thinking_level="low",
                 )
                 result = extract_json_object(
                     extract_interaction_output_text(interaction), "experiment code"
@@ -703,7 +703,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                         },
                         "required": ["code", "rationale"],
                     },
-                    thinking_level="medium",
+                    thinking_level="low",
                 )
                 result = extract_json_object(
                     extract_interaction_output_text(interaction), "code fix"
@@ -782,7 +782,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                             "critique",
                         ],
                     },
-                    thinking_level="medium",
+                    thinking_level="low",
                 )
                 critic = extract_json_object(
                     extract_interaction_output_text(interaction), "RL critic evaluation"
@@ -910,7 +910,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                             "bibtex",
                         ],
                     },
-                    thinking_level="high",
+                    thinking_level="medium",
                 )
                 raw = extract_json_object(
                     extract_interaction_output_text(interaction), "research manuscript"
@@ -935,13 +935,13 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status, {"error": message}, req_id, rl_headers)
 
 
-def create_http_server(host: str = "0.0.0.0", port: int = 3000) -> ThreadingHTTPServer:
+def create_http_server(host: str = "0.0.0.0", port: int = 8000) -> ThreadingHTTPServer:
     return ThreadingHTTPServer((host, port), MeridianAPIHandler)
 
 
 def main() -> None:
     host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", "3000"))
+    port = int(os.getenv("PORT", "8000"))
     server = create_http_server(host, port)
 
     def _shutdown(signum: int, _frame: Any) -> None:

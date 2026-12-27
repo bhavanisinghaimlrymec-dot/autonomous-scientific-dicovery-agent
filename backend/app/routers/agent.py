@@ -98,7 +98,7 @@ async def analyze_figure(payload: AnalyzeFigureRequest) -> JSONResponse:
                     "suggestedHypotheses",
                 ],
             },
-            thinking_level="medium",
+            thinking_level="low",
         )
         analysis = extract_json_object(
             extract_interaction_output_text(interaction), "figure analysis"
@@ -192,7 +192,7 @@ async def hypothesize(payload: HypothesizeRequest) -> JSONResponse:
                     "targetMetrics",
                 ],
             },
-            thinking_level="high",
+            thinking_level="low",
         )
         raw = extract_json_object(extract_interaction_output_text(interaction), "hypothesis")
         hypothesis = {
@@ -253,7 +253,7 @@ async def generate_code(payload: GenerateCodeRequest) -> JSONResponse:
                 },
                 "required": ["code", "rationale"],
             },
-            thinking_level="high",
+            thinking_level="low",
         )
         result = extract_json_object(extract_interaction_output_text(interaction), "experiment code")
         return JSONResponse(content=result)
@@ -288,7 +288,7 @@ async def fix_code(payload: FixCodeRequest) -> JSONResponse:
                 },
                 "required": ["code", "rationale"],
             },
-            thinking_level="medium",
+            thinking_level="low",
         )
         result = extract_json_object(extract_interaction_output_text(interaction), "code fix")
         return JSONResponse(content=result)
@@ -351,7 +351,7 @@ async def evaluate_rl(payload: EvaluateRLRequest) -> JSONResponse:
                 },
                 "required": ["empiricalRigor", "novelty", "effectMagnitude", "verdict", "critique"],
             },
-            thinking_level="medium",
+            thinking_level="low",
         )
         critic = extract_json_object(
             extract_interaction_output_text(interaction), "RL critic evaluation"
@@ -469,7 +469,7 @@ async def synthesize_draft(payload: SynthesizeDraftRequest) -> JSONResponse:
                     "bibtex",
                 ],
             },
-            thinking_level="high",
+            thinking_level="medium",
         )
         raw = extract_json_object(
             extract_interaction_output_text(interaction), "research manuscript"
