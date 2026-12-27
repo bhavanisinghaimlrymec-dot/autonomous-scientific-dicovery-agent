@@ -1,12 +1,11 @@
-import { FlaskConical, Image, LayoutDashboard, Settings, Terminal, X } from "lucide-react"
+import { FlaskConical, LayoutDashboard, Settings, Terminal, X } from "lucide-react"
 import { NavLink } from "react-router-dom"
 import { cn } from "@/utils/cn"
 
 const NAV = [
-  { to: "/", label: "Overview", icon: LayoutDashboard },
+  { to: "/", label: "Home", icon: LayoutDashboard },
   { to: "/research", label: "Research", icon: FlaskConical },
-  { to: "/figures", label: "Figures", icon: Image },
-  { to: "/sandbox", label: "Sandbox", icon: Terminal },
+  { to: "/sandbox", label: "Python Runner", icon: Terminal },
   { to: "/settings", label: "Settings", icon: Settings },
 ]
 
@@ -25,7 +24,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             <div className="grid h-8 w-8 place-items-center rounded bg-primary font-mono text-xs text-primary-foreground">M</div>
             <div>
               <div className="text-sm font-semibold leading-none tracking-tight">Meridian</div>
-              <div className="mt-1 text-[11px] text-muted-foreground">Research workbench</div>
+              <div className="mt-1 text-[11px] text-muted-foreground">AI Research Lab</div>
             </div>
           </div>
           <button className="rounded p-1 text-muted-foreground lg:hidden" onClick={onClose} aria-label="Close">
@@ -43,7 +42,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
                 onClick={onClose}
                 className={({ isActive }) =>
                   cn(
-                    "flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm",
+                    "flex items-center gap-2 rounded-md px-2.5 py-2 text-sm",
                     isActive ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                   )
                 }

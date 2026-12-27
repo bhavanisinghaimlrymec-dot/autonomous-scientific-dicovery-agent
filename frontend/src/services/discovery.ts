@@ -146,7 +146,7 @@ export async function refreshLiterature(sessionId: string) {
   }
 }
 
-export async function runNextIteration(sessionId: string) {
+export async function runNextIteration(sessionId: string, options: { autoRepair?: boolean } = {}) {
   const store = useWorkspace.getState()
   if (store.activeRunId) throw new ApiError("Another session is already running.", 0)
   store.setActiveRun(sessionId)
@@ -171,7 +171,7 @@ export async function runNextIteration(sessionId: string) {
     const iteration = (rlState.totalIterations ?? 0) + 1
     const priorIterations = session.iterations
       .filter((item) => item.hypothesis && item.reward && item.reward.total != null)
-      .slice(-12)
+      .slice(-4)
       .map((item) =>
         toPriorIteration({
           iteration: item.iteration,
@@ -189,8 +189,8 @@ export async function runNextIteration(sessionId: string) {
         query: session.query.slice(0, 500),
         iteration,
         strategy,
-        papers: session.papers.slice(0, 12).map(asPaperIn),
-        figures: session.figures.slice(0, 5).map(asFigureIn),
+        papers: session.papers.slice(0, 4).map(compactPaper),
+        figures: session.figures.slice(0, 3).map(asFigureIn),
         priorIterations,
       },
       sessionId,
@@ -240,7 +240,7 @@ export async function runNextIteration(sessionId: string) {
     touch(sessionId, (item) => ({ ...item, runPhase: "sandbox" }))
 
     let sandbox = normalizeSandbox(await api.sandbox.execute(code, sessionId, signal))
-    if (!sandbox.success && !sandbox.blocked) {
+    if (options.autoRepair && !sandbox.success && !sandbox.blocked) {
       touch(sessionId, (item) => ({ ...item, runPhase: "repair" }))
       const errorOutput = (sandbox.stderr || sandbox.blockReason || "Execution failed.").slice(0, 8000)
       const fixed = await api.agent.fixCode(
@@ -342,8 +342,8 @@ export async function synthesizeReport(sessionId: string) {
     const response = await api.agent.synthesizeDraft(
       {
         query: session.query.slice(0, 500),
-        papers: session.papers.slice(0, 15).map(asPaperIn),
-        figures: session.figures.slice(0, 5).map(asFigureIn),
+        papers: session.papers.slice(0, 6).map(compactPaper),
+        figures: session.figures.slice(0, 3).map(asFigureIn),
         cumulativeReturn: session.rlState?.cumulativeReturn ?? 0,
         iterations: usable.slice(-30).map((item) => ({
           iteration: item.iteration,
@@ -440,6 +440,14 @@ export async function repairIterationCode(sessionId: string, iterationId: string
   return sandbox
 }
 
+function compactPaper(paper: ReturnType<typeof asPaperIn>) {
+  const normalized = asPaperIn(paper)
+  return {
+    ...normalized,
+    summary: normalized.summary.slice(0, 500),
+  }
+}
+
 function hypothesisPayload(hypothesis: Hypothesis) {
   return {
     title: hypothesis.title.slice(0, 500),
@@ -455,21 +463,21 @@ function hypothesisPayload(hypothesis: Hypothesis) {
 export function phaseLabel(phase: ResearchSession["runPhase"]) {
   switch (phase) {
     case "literature":
-      return "Retrieving ArXiv preprints"
+      return "Finding research papers"
     case "policy":
-      return "Initializing exploration policy"
+      return "Preparing experiment plan"
     case "hypothesis":
       return "Generating hypothesis"
     case "code":
-      return "Writing experiment code"
+      return "Writing Python experiment"
     case "sandbox":
-      return "Executing sandbox"
+      return "Running Python code"
     case "repair":
-      return "Repairing failed code"
+      return "Fixing code error"
     case "critic":
-      return "Scoring with the critic"
+      return "Evaluating results"
     case "manuscript":
-      return "Drafting manuscript"
+      return "Writing research paper"
     default:
       return "Idle"
   }

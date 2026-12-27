@@ -29,7 +29,7 @@ export function SettingsPage() {
     event.preventDefault()
     const cleaned = urlDraft.trim().replace(/\/$/, "")
     if (!cleaned) {
-      toast.error("Backend API URL cannot be empty.")
+      toast.error("Backend URL cannot be empty.")
       return
     }
     setApiBaseUrl(cleaned)
@@ -42,7 +42,7 @@ export function SettingsPage() {
     setTestError(null)
     try {
       if (overrideUrl) setApiBaseUrl(overrideUrl)
-      const [info] = await Promise.all([api.serviceInfo(), refreshConnection()])
+      const [info] = await Promise.all([api.serviceInfo(), refreshConnection(true)])
       setServiceInfo(info)
       toast.success("Connected to backend API.")
     } catch (error) {
@@ -57,20 +57,17 @@ export function SettingsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        kicker="Configuration"
-        title="Settings & API diagnostics"
-        description="Configure the backend endpoint, select theme mode, and verify API routes."
+        kicker="Settings"
+        title="Connection & Appearance"
+        description="Configure the backend address and light/dark theme."
       />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card>
-          <CardHeader title="Backend API connection" description="Default FastAPI / Python backend port is 8000." />
+          <CardHeader title="Backend Server URL" description="Default is http://127.0.0.1:8000" />
           <CardBody className="space-y-4">
             <form className="space-y-3" onSubmit={handleSaveUrl}>
-              <Field
-                label="API Base URL"
-                hint="Example: http://127.0.0.1:8000 (make sure backend CORS_ORIGINS allows this origin)"
-              >
+              <Field label="API Base URL">
                 <Input value={urlDraft} onChange={(event) => setUrlDraft(event.target.value)} />
               </Field>
               <div className="flex flex-wrap gap-2">
@@ -105,10 +102,6 @@ export function SettingsPage() {
                   <dd className="font-mono">{serviceInfo.service || "—"}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-muted-foreground">Version</dt>
-                  <dd className="font-mono">{serviceInfo.version || "—"}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
                   <dt className="text-muted-foreground">Model</dt>
                   <dd className="font-mono">{serviceInfo.model || "—"}</dd>
                 </div>
@@ -118,9 +111,9 @@ export function SettingsPage() {
         </Card>
 
         <Card>
-          <CardHeader title="Appearance & workspace" description="Preferences and browser-local storage controls." />
+          <CardHeader title="Theme & Storage" />
           <CardBody className="space-y-4">
-            <Field label="Theme preference">
+            <Field label="Theme">
               <Select
                 value={theme}
                 onChange={(event) => {
@@ -136,15 +129,15 @@ export function SettingsPage() {
             </Field>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3">
               <div>
-                <div className="text-sm font-medium">API activity log</div>
-                <div className="text-xs text-muted-foreground">Clear recorded API request history in this browser.</div>
+                <div className="text-sm font-medium">Clear API Logs</div>
+                <div className="text-xs text-muted-foreground">Remove stored request history from this browser.</div>
               </div>
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => {
                   clearActivities()
-                  toast.success("Activity log cleared.")
+                  toast.success("Logs cleared.")
                 }}
               >
                 Clear Log
@@ -154,33 +147,31 @@ export function SettingsPage() {
         </Card>
       </div>
 
-      <Card>
-        <CardHeader title="Backend API contract" description="Expected FastAPI / serve.py endpoints." />
-        <CardBody>
-          <div className="overflow-x-auto rounded-md border border-border">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Method</th>
-                  <th>Endpoint</th>
-                  <th>Purpose</th>
+      <details className="rounded-md border border-border bg-card px-4 py-3">
+        <summary className="cursor-pointer text-sm font-medium">Developer Reference: Backend API Endpoints</summary>
+        <div className="mt-3 overflow-x-auto rounded-md border border-border">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th>Endpoint</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              {API_CONTRACT.map((row) => (
+                <tr key={row.path}>
+                  <td>
+                    <Badge tone={row.method === "GET" ? "info" : "neutral"}>{row.method}</Badge>
+                  </td>
+                  <td className="font-mono text-xs">{row.path}</td>
+                  <td className="text-sm text-muted-foreground">{row.purpose}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {API_CONTRACT.map((row) => (
-                  <tr key={row.path}>
-                    <td>
-                      <Badge tone={row.method === "GET" ? "info" : "neutral"}>{row.method}</Badge>
-                    </td>
-                    <td className="font-mono text-xs">{row.path}</td>
-                    <td className="text-sm text-muted-foreground">{row.purpose}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </CardBody>
-      </Card>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   )
 }

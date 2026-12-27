@@ -11,7 +11,7 @@ export GEMINI_API_KEY="your-key-here"
 python3 backend/serve.py
 ```
 
-By default this listens on `http://0.0.0.0:3000` (controlled by `HOST` and `PORT`).
+By default this listens on `http://0.0.0.0:8000` (controlled by `HOST` and `PORT`).
 
 ## Run with FastAPI (Production / OpenAPI Docs)
 
@@ -39,7 +39,7 @@ Interactive FastAPI docs are available at `http://localhost:8000/docs`.
 - `GEMINI_API_KEY` — Required for `/api/agent/*` endpoints.
 - `GEMINI_MODEL_ID` — Optional model override (default: `gemini-helium`).
 - `CORS_ORIGINS` — Comma-separated allowed origins (default: `http://localhost:3000,http://127.0.0.1:3000`).
-- `PORT` — Server port (`3000` for `serve.py`, `8000` for `app.main:app`).
+- `PORT` — Server port (default: `8000`).
 - `HOST` — Bind host (default: `0.0.0.0`).
 
 ## API Endpoints

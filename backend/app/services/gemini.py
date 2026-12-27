@@ -14,7 +14,7 @@ from app.config import GeminiConfig
 T = TypeVar("T")
 
 _TRANSIENT_RE = re.compile(
-    r"429|503|502|504|ECONNRESET|ETIMEDOUT|overloaded|unavailable|timed out",
+    r"503|502|504|ECONNRESET|ETIMEDOUT|overloaded|unavailable|timed out",
     re.IGNORECASE,
 )
 
@@ -144,7 +144,7 @@ class GeminiClient:
         input_payload: str | list[dict[str, Any]],
         system_instruction: str,
         response_schema: dict[str, Any],
-        thinking_level: str = "medium",
+        thinking_level: str = "low",
         store: bool = False,
     ) -> dict[str, Any]:
         api_key = self._require_api_key()
