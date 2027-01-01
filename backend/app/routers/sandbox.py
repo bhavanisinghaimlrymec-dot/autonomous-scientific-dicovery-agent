@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.models import SandboxExecuteRequest
 from app.security import SlidingWindowRateLimiter, rate_limit_dependency
+from app.services.database import persist_sandbox_execution
 from app.services.sandbox import execute_python_sandbox
 
 settings = get_settings()
@@ -30,6 +31,7 @@ router = APIRouter(
 async def execute_code(payload: SandboxExecuteRequest) -> JSONResponse:
     try:
         result = await asyncio.to_thread(execute_python_sandbox, payload.code, settings.sandbox)
+        await asyncio.to_thread(persist_sandbox_execution, payload.code, result)
         return JSONResponse(content=result)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(

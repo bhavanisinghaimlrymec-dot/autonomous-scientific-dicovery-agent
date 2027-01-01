@@ -58,6 +58,13 @@ from app.services.arxiv import (  # noqa: E402
     search_arxiv_papers,
     validate_arxiv_https_url,
 )
+from app.services.database import (  # noqa: E402
+    check_database_status,
+    persist_feedback,
+    persist_hypothesis,
+    persist_research_papers,
+    persist_sandbox_execution,
+)
 from app.services.gemini import (  # noqa: E402
     GeminiClient,
     extract_interaction_output_text,
@@ -148,10 +155,23 @@ def _validate_rl_params(raw: Any) -> dict[str, Any] | None:
 def _validate_rl_state(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    if not isinstance(raw.get("strategies"), dict):
+    strategies = raw.get("strategies")
+    if not isinstance(strategies, dict):
         return None
-    if not isinstance(raw.get("history"), list) or len(raw["history"]) > 200:
+    for val in strategies.values():
+        if not isinstance(val, dict):
+            return None
+        visits = val.get("visits", 0)
+        if not (isinstance(visits, int) and not isinstance(visits, bool) and 0 <= visits <= 10_000):
+            return None
+        if not _is_finite_num(val.get("totalReward", 0.0)):
+            return None
+    history = raw.get("history")
+    if not isinstance(history, list) or len(history) > 200:
         return None
+    for item in history:
+        if not isinstance(item, dict) or not _is_finite_num(item.get("reward", 0.0)):
+            return None
     if raw.get("nextRecommended") not in _VALID_STRATEGIES:
         return None
     total_iter = raw.get("totalIterations")
@@ -211,7 +231,10 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
             for k, v in extra_headers.items():
                 self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _check_rate_limit(self, limiter_name: str, req_id: str) -> dict[str, str] | None:
         limiter = _LIMITERS[limiter_name]
@@ -307,6 +330,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "model": get_settings().gemini.model_id,
                         "runtime": f"python-{sys.version_info.major}.{sys.version_info.minor}",
+                        "database": check_database_status(),
                         "timestamp": _utc_now(),
                     },
                     req_id,
@@ -352,6 +376,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                         sort_by=sort_by,
                         config=_SETTINGS.arxiv,
                     )
+                    persist_research_papers(papers)
                     self._send_json(
                         200, {"papers": papers, "count": len(papers)}, req_id, rl_headers
                     )
@@ -425,6 +450,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
                 result = execute_python_sandbox(code, _SETTINGS.sandbox)
+                persist_sandbox_execution(code, result)
                 self._send_json(200, result, req_id, rl_headers)
                 return
 
@@ -523,8 +549,12 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 iteration = body.get("iteration")
                 strategy = body.get("strategy")
                 papers = body.get("papers")
-                figures = body.get("figures") or []
-                priors = body.get("priorIterations") or []
+                figures = body.get("figures")
+                if figures is None:
+                    figures = []
+                priors = body.get("priorIterations")
+                if priors is None:
+                    priors = []
                 if (
                     not isinstance(query, str)
                     or not (2 <= len(query) <= 500)
@@ -534,6 +564,10 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     or strategy not in _VALID_STRATEGIES
                     or not isinstance(papers, list)
                     or len(papers) > 12
+                    or not isinstance(figures, list)
+                    or len(figures) > 5
+                    or not isinstance(priors, list)
+                    or len(priors) > 12
                 ):
                     self._send_json(
                         400, {"error": "Invalid hypothesis generation request."}, req_id, rl_headers
@@ -544,7 +578,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 paper_block = (
                     "\n\n".join(
                         f"[{i + 1}] arXiv:{p.get('arxivId', '')} ({str(p.get('published', ''))[:10]}) — "
-                        f"\"{p.get('title', '')}\"\nAuthors: {', '.join((p.get('authors') or [])[:4])}\n"
+                        f"\"{p.get('title', '')}\"\nAuthors: {', '.join(str(a) for a in (p.get('authors') if isinstance(p.get('authors'), list) else [])[:4])}\n"
                         f"Abstract: {str(p.get('summary', ''))[:650]}"
                         for i, p in enumerate(papers)
                         if isinstance(p, dict)
@@ -559,11 +593,18 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     )
                     or "None uploaded."
                 )
+                def _safe_float(val: Any) -> float:
+                    try:
+                        num = float(val)
+                        return num if math.isfinite(num) else 0.0
+                    except (TypeError, ValueError):
+                        return 0.0
+
                 history_block = (
                     "\n".join(
                         f"Iter {it.get('iteration')} ({it.get('strategy')}): "
                         f"\"{it.get('hypothesisTitle')}\" | Verdict: {it.get('verdict')} | "
-                        f"Reward: {float(it.get('reward', 0)):.3f} | Critique: {it.get('critique', '')}"
+                        f"Reward: {_safe_float(it.get('reward', 0)):.3f} | Critique: {it.get('critique', '')}"
                         for it in priors[:12]
                         if isinstance(it, dict)
                     )
@@ -618,6 +659,10 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     "strategy": strategy,
                     **raw,
                 }
+                persist_hypothesis(
+                    hypothesis,
+                    hypothesis.get("citedArxivIds") if isinstance(hypothesis.get("citedArxivIds"), list) else None,
+                )
                 self._send_json(200, {"hypothesis": hypothesis}, req_id, rl_headers)
                 return
 
@@ -735,7 +780,12 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 blocked = bool(sbx.get("blocked"))
                 success = bool(sbx.get("success"))
                 metrics = sbx.get("metrics") if isinstance(sbx.get("metrics"), dict) else {}
-                plot_count = int(sbx.get("plotCount", 0)) if isinstance(sbx.get("plotCount"), int) else 0
+                raw_plot_count = sbx.get("plotCount", 0)
+                plot_count = (
+                    raw_plot_count
+                    if isinstance(raw_plot_count, int) and not isinstance(raw_plot_count, bool)
+                    else 0
+                )
                 if blocked:
                     reliability = 0.0
                 elif not success:
@@ -803,13 +853,16 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     },
                     params=rl_params,
                 )
+                persist_feedback(strategy, reward, "rl_critic", query)
                 self._send_json(200, {"reward": reward, "nextState": next_state}, req_id, rl_headers)
                 return
 
             if path == "/api/agent/synthesize-draft":
                 query = body.get("query")
                 papers = body.get("papers")
-                figures = body.get("figures") or []
+                figures = body.get("figures")
+                if figures is None:
+                    figures = []
                 iterations = body.get("iterations")
                 cumulative_return = body.get("cumulativeReturn")
                 if (
@@ -817,6 +870,8 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     or not (2 <= len(query) <= 500)
                     or not isinstance(papers, list)
                     or len(papers) > 15
+                    or not isinstance(figures, list)
+                    or len(figures) > 5
                     or not isinstance(iterations, list)
                     or len(iterations) > 30
                     or not _is_finite_num(cumulative_return)
@@ -829,7 +884,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 papers_summary = (
                     "\n".join(
                         f'arXiv:{p.get("arxivId", "")} | "{p.get("title", "")}" | '
-                        f'{", ".join((p.get("authors") or [])[:4])} ({str(p.get("published", ""))[:4]}) | '
+                        f'{", ".join(str(a) for a in (p.get("authors") if isinstance(p.get("authors"), list) else [])[:4])} ({str(p.get("published", ""))[:4]}) | '
                         f'{p.get("absUrl", "")}'
                         for p in papers
                         if isinstance(p, dict)
@@ -940,8 +995,9 @@ def create_http_server(host: str = "0.0.0.0", port: int = 8000) -> ThreadingHTTP
 
 
 def main() -> None:
-    host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", "8000"))
+    settings = get_settings()
+    host = settings.host
+    port = settings.port
     server = create_http_server(host, port)
 
     def _shutdown(signum: int, _frame: Any) -> None:

@@ -164,8 +164,12 @@ def search_arxiv_papers(
             if status >= 400:
                 raise RuntimeError(f"ArXiv API returned HTTP {status}")
             content_length = resp.headers.get("Content-Length")
-            if content_length and int(content_length) > cfg.max_xml_bytes:
-                raise RuntimeError("ArXiv response exceeded maximum permitted size.")
+            if content_length:
+                try:
+                    if int(content_length) > cfg.max_xml_bytes:
+                        raise RuntimeError("ArXiv response exceeded maximum permitted size.")
+                except ValueError:
+                    pass
             raw_bytes = resp.read(cfg.max_xml_bytes + 1)
             if len(raw_bytes) > cfg.max_xml_bytes:
                 raise RuntimeError("ArXiv response exceeded maximum permitted size.")

@@ -5,22 +5,27 @@ from __future__ import annotations
 import logging
 import time
 
+from pathlib import Path
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.config import get_settings
-from app.routers import agent, arxiv, health, rl, sandbox
-from app.security import (
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(_BACKEND_DIR.parent / ".env", override=False)
+load_dotenv(_BACKEND_DIR / ".env", override=False)
+
+from app.config import get_settings  # noqa: E402
+from app.routers import agent, arxiv, health, rl, sandbox  # noqa: E402
+from app.security import (  # noqa: E402
     RateLimitExceeded,
     build_rate_limit_response,
     resolve_request_id,
 )
-
-load_dotenv()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -97,7 +102,10 @@ def create_app() -> FastAPI:
     async def handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
             status_code=400,
-            content={"error": "Invalid request payload.", "details": exc.errors()},
+            content={
+                "error": "Invalid request payload.",
+                "details": jsonable_encoder(exc.errors()),
+            },
         )
 
     @app.exception_handler(StarletteHTTPException)

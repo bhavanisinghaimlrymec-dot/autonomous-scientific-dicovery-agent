@@ -132,6 +132,10 @@ export function ResearchPage() {
 
   async function handleRunCode() {
     if (!selectedIteration) return
+    if (!codeDraft.trim()) {
+      toast.error("Please enter Python code before running.")
+      return
+    }
     setCodeRunning(true)
     try {
       const result = await executeIterationCode(currentSession.id, selectedIteration.id, codeDraft)
@@ -165,6 +169,13 @@ export function ResearchPage() {
     const picked = event.target.files?.[0] ?? null
     if (picked && !ALLOWED_MIME.has(picked.type as AllowedMime)) {
       toast.error("Please pick a PNG, JPEG, or WebP image.")
+      event.target.value = ""
+      setFigFile(null)
+      return
+    }
+    if (picked && picked.size > 5.8 * 1024 * 1024) {
+      toast.error("Image is too large (max ~5.8 MB).")
+      event.target.value = ""
       setFigFile(null)
       return
     }
@@ -646,8 +657,8 @@ export function ResearchPage() {
                   <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Abstract</h3>
                   <MarkdownView text={currentSession.manuscript.abstract} />
                 </section>
-                {currentSession.manuscript.sections.map((section) => (
-                  <section key={section.heading}>
+                {currentSession.manuscript.sections.map((section, idx) => (
+                  <section key={`${idx}-${section.heading}`}>
                     <h3 className="mb-2 text-lg font-semibold tracking-tight">{section.heading}</h3>
                     <MarkdownView text={section.content} />
                   </section>

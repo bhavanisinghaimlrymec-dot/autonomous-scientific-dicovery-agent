@@ -300,11 +300,18 @@ def execute_python_sandbox(code: str, config: SandboxConfig | None = None) -> di
             }
         ).encode("utf-8")
 
+        sandbox_env: dict[str, str] = {}
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR"):
+                value = os.environ.get(key)
+                if value:
+                    sandbox_env[key] = value
+
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-I", "-u", "-c", _RUNNER_TEMPLATE],
                 cwd=temp_dir,
-                env={},
+                env=sandbox_env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

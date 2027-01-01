@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 
@@ -9,6 +11,7 @@ from app.config import get_settings
 from app.models import ArxivCategory, ArxivSortBy
 from app.security import SlidingWindowRateLimiter, rate_limit_dependency
 from app.services.arxiv import search_arxiv_papers
+from app.services.database import persist_research_papers
 
 settings = get_settings()
 _limiter = SlidingWindowRateLimiter(
@@ -46,6 +49,7 @@ async def search_papers(
             sort_by=sortBy,
             config=settings.arxiv,
         )
+        await asyncio.to_thread(persist_research_papers, papers)
         return JSONResponse(content={"papers": papers, "count": len(papers)})
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(

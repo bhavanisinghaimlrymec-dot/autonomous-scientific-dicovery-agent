@@ -59,6 +59,7 @@ class PythonHTTPServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(health["ok"])
         self.assertTrue(health["runtime"].startswith("python-"))
+        self.assertIn("database", health)
 
     def test_rl_endpoints(self) -> None:
         status, strategies = _request(self.base_url, "GET", "/api/rl/strategies")
@@ -106,6 +107,47 @@ class PythonHTTPServerTests(unittest.TestCase):
         self.assertEqual(status, 400)
 
         status, _ = _request(self.base_url, "POST", "/api/rl/recompute", body=b"{bad-json")
+        self.assertEqual(status, 400)
+
+        status, _ = _request(
+            self.base_url,
+            "POST",
+            "/api/rl/recompute",
+            {
+                "rlState": {
+                    "strategies": {"baseline_comparison": {"visits": 1, "totalReward": 0.5}},
+                    "history": [{"reward": "bad-value"}],
+                    "nextRecommended": "baseline_comparison",
+                    "totalIterations": 1,
+                    "cumulativeReturn": 0.5,
+                },
+                "rlParams": {
+                    "explorationConstant": 0.45,
+                    "temperature": 0.25,
+                    "discountFactor": 0.9,
+                    "weights": {
+                        "empiricalRigor": 0.3,
+                        "novelty": 0.25,
+                        "executionReliability": 0.2,
+                        "effectMagnitude": 0.25,
+                    },
+                },
+            },
+        )
+        self.assertEqual(status, 400)
+
+        status, _ = _request(
+            self.base_url,
+            "POST",
+            "/api/agent/hypothesize",
+            {
+                "query": "attention efficiency",
+                "iteration": 1,
+                "strategy": "baseline_comparison",
+                "papers": [],
+                "figures": "not-a-list",
+            },
+        )
         self.assertEqual(status, 400)
 
         status, _ = _request(

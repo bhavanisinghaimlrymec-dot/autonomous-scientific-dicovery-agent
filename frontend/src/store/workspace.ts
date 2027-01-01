@@ -143,10 +143,13 @@ export const useWorkspace = create<WorkspaceState>()(
             figures: state.figures.filter((item) => item.id !== id),
             sessions: figure
               ? state.sessions.map((session) =>
-                  session.id === figure.sessionId
+                  session.id === figure.sessionId ||
+                  session.figures.some((item) => item.fileName === figure.analysis.fileName)
                     ? {
                         ...session,
-                        figures: session.figures.filter((item) => item.fileName !== figure.fileName),
+                        figures: session.figures.filter(
+                          (item) => item.fileName !== figure.analysis.fileName && item.fileName !== figure.fileName,
+                        ),
                         updatedAt: now(),
                       }
                     : session,
@@ -160,14 +163,24 @@ export const useWorkspace = create<WorkspaceState>()(
           const figure = state.figures.find((item) => item.id === figureId)
           if (!figure) return state
           attached = true
+          const previousSessionId = figure.sessionId
           return {
             figures: state.figures.map((item) => (item.id === figureId ? { ...item, sessionId } : item)),
             activeSessionId: sessionId,
             sessions: state.sessions.map((session) => {
-              if (session.id !== sessionId) return session
-              const without = session.figures.filter((item) => item.fileName !== figure.analysis.fileName)
-              const figures = [...without, figure.analysis].slice(-5)
-              return { ...session, figures, updatedAt: now() }
+              if (session.id === sessionId) {
+                const without = session.figures.filter((item) => item.fileName !== figure.analysis.fileName)
+                const figures = [...without, figure.analysis].slice(-5)
+                return { ...session, figures, updatedAt: now() }
+              }
+              if (previousSessionId && session.id === previousSessionId && previousSessionId !== sessionId) {
+                return {
+                  ...session,
+                  figures: session.figures.filter((item) => item.fileName !== figure.analysis.fileName),
+                  updatedAt: now(),
+                }
+              }
+              return session
             }),
           }
         })

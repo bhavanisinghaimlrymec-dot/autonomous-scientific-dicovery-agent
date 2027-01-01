@@ -22,6 +22,7 @@ from app.models import (
 )
 from app.security import SlidingWindowRateLimiter, rate_limit_dependency
 from app.services.arxiv import validate_arxiv_https_url
+from app.services.database import persist_feedback, persist_hypothesis
 from app.services.gemini import (
     GeminiClient,
     extract_interaction_output_text,
@@ -31,6 +32,7 @@ from app.services.gemini import (
 from app.services.rl import RL_STRATEGIES, compute_reward_and_advance
 
 settings = get_settings()
+_VALID_VERDICTS = frozenset({"Supported", "Partial", "Inconclusive", "Refuted"})
 _limiter = SlidingWindowRateLimiter(
     name="agent",
     window_seconds=settings.rate_limit.window_seconds,
@@ -201,6 +203,11 @@ async def hypothesize(payload: HypothesizeRequest) -> JSONResponse:
             "strategy": payload.strategy,
             **raw,
         }
+        await asyncio.to_thread(
+            persist_hypothesis,
+            hypothesis,
+            hypothesis.get("citedArxivIds") if isinstance(hypothesis.get("citedArxivIds"), list) else None,
+        )
         return JSONResponse(content={"hypothesis": hypothesis})
     except Exception as exc:  # noqa: BLE001
         status, message = format_gemini_error(exc)
@@ -356,18 +363,28 @@ async def evaluate_rl(payload: EvaluateRLRequest) -> JSONResponse:
         critic = extract_json_object(
             extract_interaction_output_text(interaction), "RL critic evaluation"
         )
+        verdict = critic.get("verdict")
+        if verdict not in _VALID_VERDICTS:
+            verdict = "Inconclusive"
         reward, next_state = compute_reward_and_advance(
             prev_state=payload.rlState.model_dump(),
             strategy_id=payload.strategy,
             scores={
-                "empiricalRigor": critic["empiricalRigor"],
-                "novelty": critic["novelty"],
+                "empiricalRigor": critic.get("empiricalRigor", 0),
+                "novelty": critic.get("novelty", 0),
                 "executionReliability": execution_reliability,
-                "effectMagnitude": critic["effectMagnitude"],
-                "verdict": critic["verdict"],
-                "critique": critic["critique"],
+                "effectMagnitude": critic.get("effectMagnitude", 0),
+                "verdict": verdict,
+                "critique": str(critic.get("critique", "")),
             },
             params=payload.rlParams.model_dump(),
+        )
+        await asyncio.to_thread(
+            persist_feedback,
+            payload.strategy,
+            reward,
+            "rl_critic",
+            payload.query,
         )
         return JSONResponse(content={"reward": reward, "nextState": next_state})
     except Exception as exc:  # noqa: BLE001

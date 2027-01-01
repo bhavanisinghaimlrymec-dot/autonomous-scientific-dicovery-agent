@@ -6,6 +6,11 @@ import json
 import unittest
 
 from app.services.arxiv import parse_arxiv_feed, sanitize_query, validate_arxiv_https_url
+from app.services.database import (
+    check_database_status,
+    get_database_config,
+    normalize_published_date,
+)
 from app.services.gemini import (
     extract_interaction_output_text,
     extract_json_object,
@@ -142,6 +147,36 @@ class SandboxServiceTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertFalse(result["blocked"])
         self.assertIn("SyntaxError", result["stderr"])
+
+
+class DatabaseServiceTests(unittest.TestCase):
+    def test_database_config_defaults_and_port_validation(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {}, clear=True):
+            cfg = get_database_config()
+            self.assertEqual(cfg["host"], "localhost")
+            self.assertEqual(cfg["port"], 3306)
+            self.assertEqual(cfg["database"], "scientific_discovery_db")
+
+            status = check_database_status()
+            self.assertFalse(status["configured"])
+            self.assertFalse(status["connected"])
+
+        with patch.dict(os.environ, {"DB_PORT": "not-a-port"}, clear=True):
+            with self.assertRaises(ValueError):
+                get_database_config()
+
+        with patch.dict(os.environ, {"DB_PORT": "99999"}, clear=True):
+            with self.assertRaises(ValueError):
+                get_database_config()
+
+    def test_normalize_published_date(self) -> None:
+        self.assertEqual(normalize_published_date("2024-01-20T00:00:00Z"), "2024-01-20")
+        self.assertEqual(normalize_published_date("2025-11-03"), "2025-11-03")
+        self.assertIsNone(normalize_published_date("invalid-date"))
+        self.assertIsNone(normalize_published_date(None))
 
 
 if __name__ == "__main__":
