@@ -20,7 +20,10 @@ export const usePreferences = create<PreferencesState>()(
       setTheme: (theme) => set({ theme }),
       setApiBaseUrl: (apiBaseUrl) => set({ apiBaseUrl: apiBaseUrl.replace(/\/$/, "") }),
     }),
-    { name: "meridian-preferences" },
+    {
+      name: "meridian-preferences",
+      partialize: (state) => ({ theme: state.theme }),
+    },
   ),
 )
 

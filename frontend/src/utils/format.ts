@@ -57,3 +57,16 @@ export function downloadText(filename: string, contents: string, mime: string) {
 export async function copyText(value: string) {
   await navigator.clipboard.writeText(value)
 }
+
+export function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString()
+    }
+    return null
+  } catch {
+    return null
+  }
+}

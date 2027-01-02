@@ -20,12 +20,37 @@ load_dotenv(_BACKEND_DIR.parent / ".env", override=False)
 load_dotenv(_BACKEND_DIR / ".env", override=False)
 
 from app.config import get_settings  # noqa: E402
-from app.routers import agent, arxiv, health, rl, sandbox  # noqa: E402
+from app.routers import agent, arxiv, db, health, rl, sandbox  # noqa: E402
 from app.security import (  # noqa: E402
     RateLimitExceeded,
     build_rate_limit_response,
     resolve_request_id,
 )
+from app.services.database import check_database_status  # noqa: E402
+
+_ENDPOINTS = [
+    "GET  /api/health",
+    "GET  /api/arxiv/search?q=...&category=all&maxResults=8&sortBy=relevance",
+    "POST /api/agent/analyze-figure",
+    "POST /api/agent/hypothesize",
+    "POST /api/agent/generate-code",
+    "POST /api/agent/fix-code",
+    "POST /api/agent/evaluate-rl",
+    "POST /api/agent/synthesize-draft",
+    "POST /api/sandbox/execute",
+    "GET  /api/rl/strategies",
+    "POST /api/rl/init",
+    "POST /api/rl/recompute",
+    "GET  /api/db/status",
+    "GET  /api/db/papers",
+    "DELETE /api/db/papers/{arxiv_id}",
+    "GET  /api/db/hypotheses",
+    "PATCH /api/db/hypotheses/{id}",
+    "DELETE /api/db/hypotheses/{id}",
+    "GET  /api/db/experiments",
+    "DELETE /api/db/experiments/{id}",
+    "GET  /api/db/feedback",
+]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,7 +76,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Request-Id"],
     )
 
@@ -124,11 +149,24 @@ def create_app() -> FastAPI:
             content={"error": "Internal server error."},
         )
 
+    @app.get("/")
+    @app.get("/api")
+    async def service_info() -> dict[str, object]:
+        current = get_settings()
+        return {
+            "service": "Meridian Research API",
+            "version": "1.0.0",
+            "model": current.gemini.model_id,
+            "database": check_database_status(),
+            "endpoints": _ENDPOINTS,
+        }
+
     app.include_router(health.router)
     app.include_router(arxiv.router)
     app.include_router(agent.router)
     app.include_router(sandbox.router)
     app.include_router(rl.router)
+    app.include_router(db.router)
 
     return app
 

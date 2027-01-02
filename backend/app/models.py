@@ -158,6 +158,30 @@ class FixCodeRequest(BaseModel):
 
 class SandboxExecuteRequest(BaseModel):
     code: str = Field(min_length=1, max_length=40_000)
+    experimentName: str | None = Field(default=None, max_length=255)
+    hypothesisId: int | None = Field(default=None, ge=1)
+
+    @field_validator("code")
+    @classmethod
+    def validate_non_whitespace_code(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Code must be a non-empty string.")
+        return value
+
+
+HypothesisStatus = Literal[
+    "generated",
+    "testing",
+    "supported",
+    "partial",
+    "inconclusive",
+    "refuted",
+    "archived",
+]
+
+
+class HypothesisStatusUpdateRequest(BaseModel):
+    status: HypothesisStatus
 
 
 class HypothesisForEvalIn(BaseModel):

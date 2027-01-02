@@ -124,11 +124,14 @@ def recompute_policy(state: dict[str, Any], params: dict[str, Any]) -> dict[str,
             best_score = strategies[sid]["ucbScore"]
             best_id = sid
 
-    history = list(state.get("history") or [])
-    cumulative_return = sum(
-        (discount ** idx) * float(point["reward"])
-        for idx, point in enumerate(history)
-    )
+    raw_history = list(state.get("history") or [])
+    history: list[dict[str, Any]] = []
+    cumulative_return = 0.0
+    for idx, point in enumerate(raw_history):
+        updated_point = dict(point)
+        cumulative_return += (discount ** idx) * float(updated_point["reward"])
+        updated_point["cumulativeReturn"] = round(cumulative_return, 4)
+        history.append(updated_point)
 
     return {
         **state,

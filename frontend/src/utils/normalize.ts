@@ -84,6 +84,7 @@ export function normalizeHypothesis(raw: unknown, iteration: number, strategy: S
   const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
   return {
     id: clip(source.id, 80) || `hyp-${Date.now()}-${iteration}`,
+    dbId: typeof source.dbId === "number" && Number.isInteger(source.dbId) && source.dbId > 0 ? source.dbId : null,
     iteration: typeof source.iteration === "number" ? source.iteration : iteration,
     strategy: asStrategy(source.strategy, strategy),
     title: clip(source.title, 500) || "Untitled hypothesis",

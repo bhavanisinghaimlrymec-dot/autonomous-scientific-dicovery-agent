@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import os
 import re
 import shutil
@@ -23,6 +24,7 @@ _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 _RUNNER_TEMPLATE = r"""
 import ast
 import json
+import re
 import sys
 import traceback
 
@@ -42,15 +44,37 @@ FORBIDDEN_CALLS = {
 }
 
 FORBIDDEN_ATTRS = {
-    "format_map", "mro",
+    "format_map", "mro", "Formatter", "vformat", "get_field", "get_value",
     "f_globals", "f_locals", "f_builtins", "f_code", "f_back",
     "gi_frame", "gi_code", "cr_frame", "cr_code", "ag_frame", "ag_code",
     "tb_frame", "tb_next", "func_globals", "func_code",
     "im_func", "im_self", "co_consts",
 }
 
+def _is_safe_literal_format_call(node):
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+    ):
+        tmpl = node.func.value.value
+        if "__" in tmpl:
+            return False
+        # Reject attribute/index traversal in replacement field names (before ':' or '!')
+        if re.search(r"\{[^}:!]*[\.\[]", tmpl):
+            return False
+        return True
+    return False
+
 def validate_ast(code_str):
     tree = ast.parse(code_str, filename="<experiment>", mode="exec")
+    safe_format_attrs = set()
+    for node in ast.walk(tree):
+        if _is_safe_literal_format_call(node):
+            safe_format_attrs.add(id(node.func))
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -64,6 +88,8 @@ def validate_ast(code_str):
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__") or node.attr in FORBIDDEN_ATTRS:
                 return f"Blocked attribute access: '{node.attr}'."
+            if node.attr == "format" and id(node) not in safe_format_attrs:
+                return "Blocked dynamic str.format() access; use f-strings or literal format templates without attribute/index traversal."
         elif isinstance(node, ast.Name):
             if node.id.startswith("__") and node.id != "__name__":
                 return f"Blocked dunder name reference: '{node.id}'."
@@ -75,11 +101,9 @@ def validate_ast(code_str):
             if (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "format"
-                and isinstance(node.func.value, ast.Constant)
-                and isinstance(node.func.value.value, str)
-                and "__" in node.func.value.value
+                and id(node.func) not in safe_format_attrs
             ):
-                return "Blocked dunder traversal inside str.format() template."
+                return "Blocked dunder traversal or dynamic template inside str.format()."
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if ".__" in node.value or "[__" in node.value:
                 return "Blocked dunder attribute reference inside string literal."
@@ -193,6 +217,25 @@ def _sanitize_series(raw_series: list[Any]) -> list[dict[str, Any]]:
     return result
 
 
+def _sanitize_plot_data(raw_data: list[Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for row in raw_data[:200]:
+        if not isinstance(row, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        for k, v in list(row.items())[:20]:
+            key = str(k)[:60]
+            if isinstance(v, bool) or v is None:
+                cleaned[key] = v
+            elif isinstance(v, (int, float)):
+                cleaned[key] = v if math.isfinite(v) else None
+            elif isinstance(v, str):
+                cleaned[key] = v[:120]
+        if cleaned:
+            rows.append(cleaned)
+    return rows
+
+
 def parse_structured_output(raw_stdout: str) -> tuple[str, list[dict[str, Any]], dict[str, int | float | str]]:
     kept_lines: list[str] = []
     plots: list[dict[str, Any]] = []
@@ -211,7 +254,8 @@ def parse_structured_output(raw_stdout: str) -> tuple[str, list[dict[str, Any]],
                     and isinstance(parsed.get("xKey"), str)
                 ):
                     series = _sanitize_series(parsed["series"])
-                    if series:
+                    safe_data = _sanitize_plot_data(parsed["data"])
+                    if series and safe_data:
                         plot_type = parsed.get("type")
                         if plot_type not in {"line", "bar", "scatter", "area"}:
                             plot_type = "line"
@@ -225,7 +269,7 @@ def parse_structured_output(raw_stdout: str) -> tuple[str, list[dict[str, Any]],
                                 "xLabel": (parsed.get("xLabel") if isinstance(parsed.get("xLabel"), str) else x_key)[:80],
                                 "yLabel": (parsed.get("yLabel") if isinstance(parsed.get("yLabel"), str) else "Value")[:80],
                                 "series": series,
-                                "data": parsed["data"][:200],
+                                "data": safe_data,
                             }
                         )
             except (json.JSONDecodeError, TypeError, ValueError):

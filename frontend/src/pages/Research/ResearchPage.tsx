@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
 import { ExperimentPlot, HistoryChart, PolicyChart } from "@/components/charts/Charts"
@@ -36,6 +36,7 @@ import {
   formatDuration,
   formatMetric,
   formatScore,
+  safeExternalUrl,
   sessionTitle,
 } from "@/utils/format"
 import { manuscriptMarkdown, normalizeAnalysis, statisticalMetrics } from "@/utils/normalize"
@@ -82,24 +83,30 @@ export function ResearchPage() {
   const [figFile, setFigFile] = useState<File | null>(null)
   const [figContext, setFigContext] = useState("")
   const [figUploading, setFigUploading] = useState(false)
+  const figInputRef = useRef<HTMLInputElement | null>(null)
+  const prevIterCountRef = useRef(0)
 
   useEffect(() => {
     setPaperPage(1)
     setEditingCode(false)
+    prevIterCountRef.current = session?.iterations.length ?? 0
     if (session?.manuscript) setStep("paper")
     else if (session?.iterations.length) setStep("experiment")
     else setStep("papers")
   }, [session?.id])
 
   useEffect(() => {
-    if (!session?.iterations.length) {
+    const count = session?.iterations.length ?? 0
+    if (!count) {
+      prevIterCountRef.current = 0
       setSelectedIterId(null)
       return
     }
-    const exists = session.iterations.some((item) => item.id === selectedIterId)
-    if (!exists) {
-      setSelectedIterId(session.iterations[session.iterations.length - 1].id)
+    const exists = session?.iterations.some((item) => item.id === selectedIterId)
+    if (!exists || count > prevIterCountRef.current) {
+      setSelectedIterId(session!.iterations[count - 1].id)
     }
+    prevIterCountRef.current = count
   }, [session?.iterations, selectedIterId])
 
   const selectedIteration = useMemo(() => {
@@ -119,7 +126,8 @@ export function ResearchPage() {
   const anyRunning = Boolean(activeRunId)
   const usableIterations = currentSession.iterations.filter((item) => item.hypothesis && item.reward && item.sandbox)
   const totalPaperPages = Math.max(1, Math.ceil(currentSession.papers.length / PAPERS_PER_PAGE))
-  const visiblePapers = currentSession.papers.slice((paperPage - 1) * PAPERS_PER_PAGE, paperPage * PAPERS_PER_PAGE)
+  const effectivePaperPage = Math.min(paperPage, totalPaperPages)
+  const visiblePapers = currentSession.papers.slice((effectivePaperPage - 1) * PAPERS_PER_PAGE, effectivePaperPage * PAPERS_PER_PAGE)
 
   async function runAction(action: () => Promise<void>, successMessage: string) {
     try {
@@ -139,7 +147,7 @@ export function ResearchPage() {
     setCodeRunning(true)
     try {
       const result = await executeIterationCode(currentSession.id, selectedIteration.id, codeDraft)
-      setEditingCode(false)
+      if (result.success) setEditingCode(false)
       toast[result.success ? "success" : "warning"](
         result.success ? "Python code ran cleanly." : "Python code ran with errors.",
       )
@@ -214,6 +222,7 @@ export function ResearchPage() {
       attachFigure(entry.id, currentSession.id)
       setFigFile(null)
       setFigContext("")
+      if (figInputRef.current) figInputRef.current.value = ""
       toast.success(`Attached ${analysis.fileName}.`)
     } catch (error) {
       toast.error(errorMessage(error))
@@ -325,11 +334,13 @@ export function ResearchPage() {
                       </div>
                       <p className="mt-2 text-sm text-muted-foreground">{clipText(paper.summary, 240)}</p>
                       <div className="mt-2 flex gap-3 text-xs">
-                        <a className="font-medium underline" href={paper.absUrl} target="_blank" rel="noreferrer">
-                          Read Paper
-                        </a>
-                        {paper.pdfUrl ? (
-                          <a className="font-medium underline" href={paper.pdfUrl} target="_blank" rel="noreferrer">
+                        {safeExternalUrl(paper.absUrl) ? (
+                          <a className="font-medium underline" href={safeExternalUrl(paper.absUrl)!} target="_blank" rel="noreferrer">
+                            Read Paper
+                          </a>
+                        ) : null}
+                        {safeExternalUrl(paper.pdfUrl) ? (
+                          <a className="font-medium underline" href={safeExternalUrl(paper.pdfUrl)!} target="_blank" rel="noreferrer">
                             PDF
                           </a>
                         ) : null}
@@ -337,7 +348,7 @@ export function ResearchPage() {
                     </article>
                   ))}
                   <Pager
-                    page={paperPage}
+                    page={effectivePaperPage}
                     pages={totalPaperPages}
                     total={currentSession.papers.length}
                     onPage={setPaperPage}
@@ -354,7 +365,13 @@ export function ResearchPage() {
             <div className="mt-3 space-y-3">
               <form className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" onSubmit={handleAnalyzeAndAttach}>
                 <Field label="Image (PNG, JPG, WebP)">
-                  <Input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleFigurePick} />
+                  <input
+                    ref={figInputRef}
+                    className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleFigurePick}
+                  />
                 </Field>
                 <Field label="Short note (optional)">
                   <Input
@@ -482,6 +499,7 @@ export function ResearchPage() {
                               size="sm"
                               variant="outline"
                               className="mt-1"
+                              disabled={anyRunning}
                               loading={codeRunning}
                               onClick={handleRepairCode}
                             >
@@ -515,10 +533,10 @@ export function ResearchPage() {
                               <Button size="sm" variant="outline" onClick={() => setEditingCode((v) => !v)}>
                                 {editingCode ? "Cancel Edit" : "Edit Python"}
                               </Button>
-                              <Button size="sm" variant="secondary" loading={codeRunning} onClick={handleRunCode}>
+                              <Button size="sm" variant="secondary" disabled={anyRunning} loading={codeRunning} onClick={handleRunCode}>
                                 Re-run Python
                               </Button>
-                              <Button size="sm" variant="outline" loading={codeRunning} onClick={handleRepairCode}>
+                              <Button size="sm" variant="outline" disabled={anyRunning} loading={codeRunning} onClick={handleRepairCode}>
                                 Fix with AI
                               </Button>
                             </div>
@@ -577,8 +595,12 @@ export function ResearchPage() {
                     size="sm"
                     variant="outline"
                     onClick={async () => {
-                      await copyText(manuscriptMarkdown(currentSession.manuscript!))
-                      toast.success("Copied!")
+                      try {
+                        await copyText(manuscriptMarkdown(currentSession.manuscript!))
+                        toast.success("Copied!")
+                      } catch {
+                        toast.error("Could not copy to clipboard.")
+                      }
                     }}
                   >
                     Copy Text
@@ -667,11 +689,11 @@ export function ResearchPage() {
                   <section>
                     <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">References</h3>
                     <ol className="list-decimal space-y-1.5 pl-5 text-sm">
-                      {currentSession.manuscript.references.map((ref) => (
-                        <li key={`${ref.arxivId}-${ref.citation}`}>
+                      {currentSession.manuscript.references.map((ref, idx) => (
+                        <li key={`${idx}-${ref.arxivId}-${ref.citation}`}>
                           {ref.citation}{" "}
-                          {ref.url ? (
-                            <a className="underline" href={ref.url} target="_blank" rel="noreferrer">
+                          {safeExternalUrl(ref.url) ? (
+                            <a className="underline" href={safeExternalUrl(ref.url)!} target="_blank" rel="noreferrer">
                               arXiv:{ref.arxivId}
                             </a>
                           ) : null}

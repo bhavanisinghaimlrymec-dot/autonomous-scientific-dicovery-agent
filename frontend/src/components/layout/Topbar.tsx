@@ -81,7 +81,18 @@ export function Topbar() {
 
           <div
             className="flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-xs"
-            title={healthError || (health?.model ? `Model: ${health.model}` : "Backend status")}
+            title={
+              healthError ||
+              (health?.model
+                ? `Model: ${health.model} · DB: ${
+                    health.database?.connected
+                      ? "connected"
+                      : health.database?.configured
+                        ? "unavailable"
+                        : "not configured"
+                  }`
+                : "Backend status")
+            }
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
