@@ -32,11 +32,11 @@ def format_gemini_error(err: Exception) -> tuple[int, str]:
     msg = str(err) or "Unexpected model API error."
     if isinstance(err, GeminiAPIError):
         return err.status, err.message
-    if re.search(r"API_KEY_INVALID|GEMINI_API_KEY is not configured|401", msg, re.IGNORECASE):
+    if re.search(r"API_KEY_INVALID|GEMINI_API_KEY is not configured|\b401\b", msg, re.IGNORECASE):
         return 400, "API key is missing or invalid. Set GEMINI_API_KEY in your environment."
-    if re.search(r"PERMISSION_DENIED|403", msg, re.IGNORECASE):
+    if re.search(r"PERMISSION_DENIED|\b403\b", msg, re.IGNORECASE):
         return 403, "Permission denied by the Gemini API. Please verify your GEMINI_API_KEY."
-    if re.search(r"RESOURCE_EXHAUSTED|429", msg, re.IGNORECASE):
+    if re.search(r"RESOURCE_EXHAUSTED|\b429\b", msg, re.IGNORECASE):
         return (
             429,
             "Rate limit or quota reached for the Gemini API. Please wait briefly or check your billing tier.",
@@ -49,20 +49,24 @@ def extract_json_object(raw_text: str | None, fallback_hint: str) -> dict[str, A
         raise ValueError(f"Model returned empty output while generating {fallback_hint}.")
     trimmed = raw_text.strip()
     fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", trimmed, re.IGNORECASE)
-    candidate = fenced.group(1).strip() if fenced else trimmed
-    try:
-        parsed = json.loads(candidate)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
+    candidates = [fenced.group(1).strip(), trimmed] if fenced else [trimmed]
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
 
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start != -1 and end > start:
-        parsed = json.loads(candidate[start : end + 1])
-        if isinstance(parsed, dict):
-            return parsed
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(candidate[start : end + 1])
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
     raise ValueError(f"Failed to parse structured JSON for {fallback_hint}.")
 
 
@@ -186,6 +190,8 @@ class GeminiClient:
                 raise GeminiAPIError(status, message) from exc
             except urllib.error.URLError as exc:
                 raise GeminiAPIError(502, f"Failed to reach Gemini API: {exc.reason}") from exc
+            except TimeoutError as exc:
+                raise GeminiAPIError(504, "Gemini API request timed out.") from exc
 
         return run_with_retry(
             _send,

@@ -14,10 +14,15 @@ export function AppShell() {
   useEffect(() => {
     void refreshConnection(true)
     const timer = window.setInterval(() => {
-      void refreshConnection(false)
+      if (!document.hidden) void refreshConnection(false)
     }, 20000)
+    const onVisibilityChange = () => {
+      if (!document.hidden) void refreshConnection(false)
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange)
     return () => {
       window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
     }
   }, [apiBaseUrl, refreshConnection])
 

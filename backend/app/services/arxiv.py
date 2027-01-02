@@ -68,13 +68,18 @@ def parse_arxiv_feed(xml_text: str, default_category: str = "cs.LG") -> list[dic
         raise ValueError(f"Failed to parse ArXiv XML feed: {exc}") from exc
 
     papers: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, entry in enumerate(root.findall("atom:entry", ATOM_NS)):
         raw_id = (entry.findtext("atom:id", default="", namespaces=ATOM_NS) or "").strip()
         arxiv_id = extract_arxiv_id(raw_id)
+        dedupe_key = arxiv_id or f"unknown-{idx}"
+        if dedupe_key in seen_ids:
+            continue
         title = clean_whitespace(entry.findtext("atom:title", default="", namespaces=ATOM_NS) or "")
         summary = clean_whitespace(entry.findtext("atom:summary", default="", namespaces=ATOM_NS) or "")
         if not title or not summary:
             continue
+        seen_ids.add(dedupe_key)
 
         authors = [
             clean_whitespace(a.findtext("atom:name", default="", namespaces=ATOM_NS) or "")

@@ -109,6 +109,7 @@ export interface RLState {
 
 export interface Hypothesis {
   id: string
+  dbId?: number | null
   iteration: number
   strategy: StrategyId
   title: string
@@ -185,10 +186,20 @@ export interface Manuscript {
   generatedAt: string
 }
 
+export interface DatabaseStatus {
+  configured: boolean
+  driverInstalled: boolean
+  connected: boolean
+  database?: string
+  error?: string
+  counts?: Record<string, number>
+}
+
 export interface HealthResponse {
   ok: boolean
   model?: string
   runtime?: string
+  database?: DatabaseStatus
   timestamp?: string
 }
 

@@ -42,12 +42,13 @@ async def search_papers(
         )
 
     try:
-        papers = search_arxiv_papers(
+        papers = await asyncio.to_thread(
+            search_arxiv_papers,
             query=query,
             category=category,
             max_results=maxResults,
             sort_by=sortBy,
-            config=settings.arxiv,
+            config=get_settings().arxiv,
         )
         await asyncio.to_thread(persist_research_papers, papers)
         return JSONResponse(content={"papers": papers, "count": len(papers)})

@@ -239,7 +239,12 @@ export async function runNextIteration(sessionId: string, options: { autoRepair?
     })
     touch(sessionId, (item) => ({ ...item, runPhase: "sandbox" }))
 
-    let sandbox = normalizeSandbox(await api.sandbox.execute(code, sessionId, signal))
+    let sandbox = normalizeSandbox(
+      await api.sandbox.execute(code, sessionId, signal, {
+        experimentName: hypothesis.title,
+        hypothesisId: hypothesis.dbId,
+      }),
+    )
     if (options.autoRepair && !sandbox.success && !sandbox.blocked) {
       touch(sessionId, (item) => ({ ...item, runPhase: "repair" }))
       const errorOutput = (sandbox.stderr || sandbox.blockReason || "Execution failed.").slice(0, 8000)
@@ -259,7 +264,12 @@ export async function runNextIteration(sessionId: string, options: { autoRepair?
         fixRationale: fixed.rationale ?? "",
       })
       touch(sessionId, (item) => ({ ...item, runPhase: "sandbox" }))
-      sandbox = normalizeSandbox(await api.sandbox.execute(code, sessionId, signal))
+      sandbox = normalizeSandbox(
+        await api.sandbox.execute(code, sessionId, signal, {
+          experimentName: `${hypothesis.title} (repaired)`,
+          hypothesisId: hypothesis.dbId,
+        }),
+      )
     }
     useWorkspace.getState().updateIteration(sessionId, createdId, { sandbox })
     touch(sessionId, (item) => ({ ...item, runPhase: "critic" }))
@@ -412,8 +422,20 @@ export async function applyRlParams(sessionId: string, rlParams: RLHyperparams) 
 }
 
 export async function executeIterationCode(sessionId: string, iterationId: string, code: string) {
-  const sandbox = normalizeSandbox(await api.sandbox.execute(code.slice(0, 40000), sessionId))
-  useWorkspace.getState().updateIteration(sessionId, iterationId, { code, sandbox })
+  const session = requireSession(sessionId)
+  const iteration = session.iterations.find((item) => item.id === iterationId)
+  const sandbox = normalizeSandbox(
+    await api.sandbox.execute(code.slice(0, 40000), sessionId, undefined, {
+      experimentName: iteration?.hypothesis?.title,
+      hypothesisId: iteration?.hypothesis?.dbId,
+    }),
+  )
+  useWorkspace.getState().updateIteration(sessionId, iterationId, {
+    code,
+    sandbox,
+    finishedAt: iteration?.finishedAt ?? new Date().toISOString(),
+    error: sandbox.success ? null : sandbox.stderr || sandbox.blockReason || "Sandbox run did not succeed.",
+  })
   return sandbox
 }
 
@@ -431,11 +453,19 @@ export async function repairIterationCode(sessionId: string, iterationId: string
     sessionId,
   )
   if (!fixed.code) throw new ApiError("The repair response did not include code.", 502)
-  const sandbox = normalizeSandbox(await api.sandbox.execute(fixed.code.slice(0, 40000), sessionId))
+  const repairedCode = fixed.code.slice(0, 40000)
+  const sandbox = normalizeSandbox(
+    await api.sandbox.execute(repairedCode, sessionId, undefined, {
+      experimentName: iteration.hypothesis?.title ? `${iteration.hypothesis.title} (repaired)` : undefined,
+      hypothesisId: iteration.hypothesis?.dbId,
+    }),
+  )
   useWorkspace.getState().updateIteration(sessionId, iterationId, {
-    code: fixed.code.slice(0, 40000),
+    code: repairedCode,
     fixRationale: fixed.rationale ?? "",
     sandbox,
+    finishedAt: iteration.finishedAt ?? new Date().toISOString(),
+    error: sandbox.success ? null : sandbox.stderr || sandbox.blockReason || "Sandbox run did not succeed.",
   })
   return sandbox
 }

@@ -131,6 +131,33 @@ def normalize_published_date(raw_value: Any) -> str | None:
         return None
 
 
+def _safe_close(cursor, conn) -> None:
+    if cursor is not None:
+        try:
+            cursor.close()
+        except Exception:  # noqa: BLE001
+            pass
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _serialize_value(value: Any) -> Any:
+    if isinstance(value, (_dt.datetime, _dt.date)):
+        return value.isoformat()
+    return value
+
+
+def _serialize_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: _serialize_value(val) for key, val in row.items()}
+
+
+def _clean_arxiv_id(raw_id: Any) -> str:
+    return re.sub(r"^arxiv:\s*", "", str(raw_id or "").strip(), flags=re.IGNORECASE)[:100]
+
+
 def _try_connect():
     if not is_database_configured() or _load_mysql_connector() is None:
         return None
@@ -165,7 +192,7 @@ def persist_research_papers(papers: list[dict[str, Any]]) -> int:
         for paper in papers:
             if not isinstance(paper, dict):
                 continue
-            arxiv_id = str(paper.get("arxivId") or "").strip()[:100]
+            arxiv_id = _clean_arxiv_id(paper.get("arxivId"))
             title = str(paper.get("title") or "").strip()
             if not arxiv_id or not title:
                 continue
@@ -184,9 +211,7 @@ def persist_research_papers(papers: list[dict[str, Any]]) -> int:
         except Exception:  # noqa: BLE001
             pass
     finally:
-        if cursor is not None:
-            cursor.close()
-        conn.close()
+        _safe_close(cursor, conn)
     return inserted
 
 
@@ -206,7 +231,7 @@ def persist_hypothesis(
         cursor = conn.cursor()
         paper_id = None
         if cited_arxiv_ids:
-            first_id = str(cited_arxiv_ids[0]).strip()[:100]
+            first_id = _clean_arxiv_id(cited_arxiv_ids[0])
             if first_id:
                 cursor.execute("SELECT id FROM research_papers WHERE arxiv_id = %s LIMIT 1", (first_id,))
                 row = cursor.fetchone()
@@ -228,12 +253,17 @@ def persist_hypothesis(
             pass
         return None
     finally:
-        if cursor is not None:
-            cursor.close()
-        conn.close()
+        _safe_close(cursor, conn)
 
 
-def persist_sandbox_execution(code: str, result: dict[str, Any]) -> int | None:
+def persist_sandbox_execution(
+    code: str,
+    result: dict[str, Any],
+    *,
+    hypothesis_id: int | None = None,
+    experiment_name: str = "Sandbox Execution",
+    description: str = "Isolated Python simulation",
+) -> int | None:
     """Persist a sandbox run across `experiments` and `experiment_results`."""
     if not isinstance(result, dict):
         return None
@@ -243,6 +273,12 @@ def persist_sandbox_execution(code: str, result: dict[str, Any]) -> int | None:
     cursor = None
     try:
         cursor = conn.cursor()
+        linked_hypothesis_id = None
+        if isinstance(hypothesis_id, int) and hypothesis_id > 0:
+            cursor.execute("SELECT id FROM hypotheses WHERE id = %s LIMIT 1", (hypothesis_id,))
+            if cursor.fetchone():
+                linked_hypothesis_id = hypothesis_id
+
         success = bool(result.get("success"))
         blocked = bool(result.get("blocked"))
         exec_status = "blocked" if blocked else ("success" if success else "error")
@@ -251,7 +287,13 @@ def persist_sandbox_execution(code: str, result: dict[str, Any]) -> int | None:
             INSERT INTO experiments (hypothesis_id, experiment_name, description, code_reference, status)
             VALUES (%s, %s, %s, %s, %s)
             """,
-            (None, "Sandbox Execution", "Isolated Python simulation", code[:65000], exec_status),
+            (
+                linked_hypothesis_id,
+                (experiment_name or "Sandbox Execution")[:255],
+                (description or "Isolated Python simulation")[:2000],
+                code[:65000],
+                exec_status,
+            ),
         )
         experiment_id = cursor.lastrowid
         duration_seconds = float(result.get("durationMs") or 0) / 1000.0
@@ -280,9 +322,40 @@ def persist_sandbox_execution(code: str, result: dict[str, Any]) -> int | None:
             pass
         return None
     finally:
-        if cursor is not None:
-            cursor.close()
-        conn.close()
+        _safe_close(cursor, conn)
+
+
+def persist_agent_run(
+    agent_name: str,
+    task_description: str = "",
+    status: str = "completed",
+) -> int | None:
+    """Record an agent run in `agent_runs` and return its row ID."""
+    conn = _try_connect()
+    if conn is None:
+        return None
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        completed_sql = "CURRENT_TIMESTAMP" if status in {"completed", "failed"} else "NULL"
+        cursor.execute(
+            f"""
+            INSERT INTO agent_runs (agent_name, task_description, status, completed_at)
+            VALUES (%s, %s, %s, {completed_sql})
+            """,
+            (agent_name[:255], task_description[:2000], status[:50]),
+        )
+        conn.commit()
+        return cursor.lastrowid
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to persist agent_run: %s", exc)
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+    finally:
+        _safe_close(cursor, conn)
 
 
 def persist_feedback(
@@ -325,6 +398,240 @@ def persist_feedback(
             pass
         return None
     finally:
-        if cursor is not None:
-            cursor.close()
-        conn.close()
+        _safe_close(cursor, conn)
+
+
+# --- Read / Update / Delete helpers over existing scientific_discovery_db tables ---
+
+_SUMMARY_TABLES = (
+    "agent_runs",
+    "research_papers",
+    "hypotheses",
+    "experiments",
+    "experiment_results",
+    "citations",
+    "feedback",
+)
+
+
+def _clamp_pagination(limit: int, offset: int) -> tuple[int, int]:
+    return max(1, min(100, int(limit))), max(0, int(offset))
+
+
+def get_database_summary() -> dict[str, Any]:
+    """Return connection status plus row counts for each schema table when connected."""
+    status = check_database_status()
+    if not status.get("connected"):
+        return {**status, "counts": {}}
+    conn = None
+    cursor = None
+    try:
+        conn = get_connection()
+        cursor = conn.cursor()
+        counts: dict[str, int] = {}
+        for table in _SUMMARY_TABLES:
+            cursor.execute(f"SELECT COUNT(*) FROM {table}")
+            row = cursor.fetchone()
+            counts[table] = int(row[0]) if row else 0
+        return {**status, "counts": counts}
+    except Exception as exc:  # noqa: BLE001
+        return {**status, "connected": False, "error": str(exc), "counts": {}}
+    finally:
+        _safe_close(cursor, conn)
+
+
+def list_papers(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    safe_limit, safe_offset = _clamp_pagination(limit, offset)
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT id, arxiv_id, title, authors, abstract, published_date, pdf_url, created_at
+            FROM research_papers
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (safe_limit, safe_offset),
+        )
+        return [_serialize_row(row) for row in cursor.fetchall()]
+    finally:
+        _safe_close(cursor, conn)
+
+
+def delete_paper(arxiv_id: str) -> bool:
+    cleaned = _clean_arxiv_id(arxiv_id)
+    if not cleaned:
+        return False
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM research_papers WHERE arxiv_id = %s", (cleaned,))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        _safe_close(cursor, conn)
+
+
+def list_hypotheses(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    safe_limit, safe_offset = _clamp_pagination(limit, offset)
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT h.id, h.paper_id, p.arxiv_id, h.hypothesis_text, h.status, h.created_at
+            FROM hypotheses h
+            LEFT JOIN research_papers p ON p.id = h.paper_id
+            ORDER BY h.created_at DESC, h.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (safe_limit, safe_offset),
+        )
+        rows = []
+        for row in cursor.fetchall():
+            serialized = _serialize_row(row)
+            raw_text = serialized.get("hypothesis_text")
+            if isinstance(raw_text, str):
+                try:
+                    serialized["hypothesis"] = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    serialized["hypothesis"] = None
+            rows.append(serialized)
+        return rows
+    finally:
+        _safe_close(cursor, conn)
+
+
+def update_hypothesis_status(hypothesis_id: int, status: str) -> bool:
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE hypotheses SET status = %s WHERE id = %s",
+            (status[:50], int(hypothesis_id)),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        _safe_close(cursor, conn)
+
+
+def delete_hypothesis(hypothesis_id: int) -> bool:
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM hypotheses WHERE id = %s", (int(hypothesis_id),))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        _safe_close(cursor, conn)
+
+
+def list_experiments(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    safe_limit, safe_offset = _clamp_pagination(limit, offset)
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT e.id, e.hypothesis_id, e.experiment_name, e.description,
+                   e.code_reference, e.status, e.created_at,
+                   r.id AS result_id, r.result_data, r.execution_status,
+                   r.execution_time, r.error_message
+            FROM experiments e
+            LEFT JOIN experiment_results r ON r.id = (
+                SELECT MAX(r2.id) FROM experiment_results r2 WHERE r2.experiment_id = e.id
+            )
+            ORDER BY e.created_at DESC, e.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (safe_limit, safe_offset),
+        )
+        rows = []
+        for row in cursor.fetchall():
+            serialized = _serialize_row(row)
+            raw_data = serialized.get("result_data")
+            if isinstance(raw_data, str):
+                try:
+                    serialized["result"] = json.loads(raw_data)
+                except json.JSONDecodeError:
+                    serialized["result"] = None
+            rows.append(serialized)
+        return rows
+    finally:
+        _safe_close(cursor, conn)
+
+
+def delete_experiment(experiment_id: int) -> bool:
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM experiments WHERE id = %s", (int(experiment_id),))
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        _safe_close(cursor, conn)
+
+
+def list_feedback(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    safe_limit, safe_offset = _clamp_pagination(limit, offset)
+    conn = get_connection()
+    cursor = None
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT f.id, f.agent_run_id, a.agent_name, a.task_description,
+                   f.strategy, f.reward, f.feedback_data, f.created_at
+            FROM feedback f
+            LEFT JOIN agent_runs a ON a.id = f.agent_run_id
+            ORDER BY f.created_at DESC, f.id DESC
+            LIMIT %s OFFSET %s
+            """,
+            (safe_limit, safe_offset),
+        )
+        rows = []
+        for row in cursor.fetchall():
+            serialized = _serialize_row(row)
+            raw_fb = serialized.get("feedback_data")
+            if isinstance(raw_fb, str):
+                try:
+                    serialized["feedback"] = json.loads(raw_fb)
+                except json.JSONDecodeError:
+                    serialized["feedback"] = None
+            rows.append(serialized)
+        return rows
+    finally:
+        _safe_close(cursor, conn)

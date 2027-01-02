@@ -4,6 +4,7 @@ import type {
   ArxivCategory,
   ArxivSearchResponse,
   ArxivSort,
+  DatabaseStatus,
   FigureContext,
   HealthResponse,
   Hypothesis,
@@ -38,7 +39,7 @@ export function errorMessage(error: unknown) {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST"
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   body?: unknown
   timeoutMs?: number
   signal?: AbortSignal
@@ -268,14 +269,67 @@ export const api = {
       }),
   },
   sandbox: {
-    execute: (code: string, sessionId?: string | null, signal?: AbortSignal) =>
+    execute: (
+      code: string,
+      sessionId?: string | null,
+      signal?: AbortSignal,
+      options?: { experimentName?: string; hypothesisId?: number | null },
+    ) =>
       request<SandboxResult>("/api/sandbox/execute", {
         method: "POST",
-        body: { code },
+        body: {
+          code,
+          ...(options?.experimentName ? { experimentName: options.experimentName.slice(0, 255) } : {}),
+          ...(options?.hypothesisId ? { hypothesisId: options.hypothesisId } : {}),
+        },
         timeoutMs: 30000,
         sessionId,
         signal,
       }),
+  },
+  db: {
+    status: () => request<DatabaseStatus>("/api/db/status", { timeoutMs: 8000, audit: false }),
+    papers: (limit = 50, offset = 0) =>
+      request<{ papers: Record<string, unknown>[]; count: number }>(
+        `/api/db/papers?limit=${limit}&offset=${offset}`,
+        { timeoutMs: 10000 },
+      ),
+    deletePaper: (arxivId: string) =>
+      request<{ deleted: boolean; arxivId: string }>(
+        `/api/db/papers/${encodeURIComponent(arxivId)}`,
+        { method: "DELETE", timeoutMs: 10000 },
+      ),
+    hypotheses: (limit = 50, offset = 0) =>
+      request<{ hypotheses: Record<string, unknown>[]; count: number }>(
+        `/api/db/hypotheses?limit=${limit}&offset=${offset}`,
+        { timeoutMs: 10000 },
+      ),
+    updateHypothesisStatus: (id: number, status: string) =>
+      request<{ updated: boolean; id: number; status: string }>(`/api/db/hypotheses/${id}`, {
+        method: "PATCH",
+        body: { status },
+        timeoutMs: 10000,
+      }),
+    deleteHypothesis: (id: number) =>
+      request<{ deleted: boolean; id: number }>(`/api/db/hypotheses/${id}`, {
+        method: "DELETE",
+        timeoutMs: 10000,
+      }),
+    experiments: (limit = 50, offset = 0) =>
+      request<{ experiments: Record<string, unknown>[]; count: number }>(
+        `/api/db/experiments?limit=${limit}&offset=${offset}`,
+        { timeoutMs: 10000 },
+      ),
+    deleteExperiment: (id: number) =>
+      request<{ deleted: boolean; id: number }>(`/api/db/experiments/${id}`, {
+        method: "DELETE",
+        timeoutMs: 10000,
+      }),
+    feedback: (limit = 50, offset = 0) =>
+      request<{ feedback: Record<string, unknown>[]; count: number }>(
+        `/api/db/feedback?limit=${limit}&offset=${offset}`,
+        { timeoutMs: 10000 },
+      ),
   },
   rl: {
     strategies: () => request<StrategiesResponse>("/api/rl/strategies", { timeoutMs: 8000 }),

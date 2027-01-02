@@ -30,8 +30,14 @@ router = APIRouter(
 @router.post("/execute")
 async def execute_code(payload: SandboxExecuteRequest) -> JSONResponse:
     try:
-        result = await asyncio.to_thread(execute_python_sandbox, payload.code, settings.sandbox)
-        await asyncio.to_thread(persist_sandbox_execution, payload.code, result)
+        result = await asyncio.to_thread(execute_python_sandbox, payload.code, get_settings().sandbox)
+        await asyncio.to_thread(
+            persist_sandbox_execution,
+            payload.code,
+            result,
+            hypothesis_id=payload.hypothesisId,
+            experiment_name=payload.experimentName or "Sandbox Execution",
+        )
         return JSONResponse(content=result)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(

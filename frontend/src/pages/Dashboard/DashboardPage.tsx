@@ -61,7 +61,9 @@ export function DashboardPage() {
     <div className="space-y-6 py-2">
       {!healthLoading && healthError ? (
         <Callout tone="danger" title="Backend is not running">
-          Start the server by running <code className="font-mono text-xs">python backend/serve.py</code>, then wait a moment.
+          Start the server by running{" "}
+          <code className="font-mono text-xs">uvicorn app.main:app --app-dir backend --port 8000</code> or{" "}
+          <code className="font-mono text-xs">python backend/serve.py</code>, then wait a moment.
         </Callout>
       ) : null}
 
@@ -123,7 +125,15 @@ export function DashboardPage() {
                     min={1}
                     max={15}
                     value={maxResults}
-                    onChange={(event) => setMaxResults(Number(event.target.value))}
+                    onChange={(event) => {
+                      const raw = event.target.value
+                      if (raw === "") {
+                        setMaxResults(4)
+                        return
+                      }
+                      const parsed = Number(raw)
+                      if (Number.isFinite(parsed)) setMaxResults(Math.max(1, Math.min(15, Math.trunc(parsed))))
+                    }}
                   />
                 </Field>
               </div>

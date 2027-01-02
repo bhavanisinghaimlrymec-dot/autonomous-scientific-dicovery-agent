@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -60,10 +61,20 @@ from app.services.arxiv import (  # noqa: E402
 )
 from app.services.database import (  # noqa: E402
     check_database_status,
+    delete_experiment,
+    delete_hypothesis,
+    delete_paper,
+    get_database_summary,
+    list_experiments,
+    list_feedback,
+    list_hypotheses,
+    list_papers,
+    persist_agent_run,
     persist_feedback,
     persist_hypothesis,
     persist_research_papers,
     persist_sandbox_execution,
+    update_hypothesis_status,
 )
 from app.services.gemini import (  # noqa: E402
     GeminiClient,
@@ -91,6 +102,9 @@ _STRATEGY_BY_ID = {item["id"]: item for item in RL_STRATEGIES}
 _VALID_STRATEGIES = frozenset(_STRATEGY_BY_ID.keys())
 _VALID_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 _VALID_VERDICTS = frozenset({"Supported", "Partial", "Inconclusive", "Refuted"})
+_VALID_HYPOTHESIS_STATUSES = frozenset(
+    {"generated", "testing", "supported", "partial", "inconclusive", "refuted", "archived"}
+)
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/=\r\n]+$")
 _REQ_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 
@@ -119,6 +133,15 @@ _ENDPOINTS = [
     "GET  /api/rl/strategies",
     "POST /api/rl/init",
     "POST /api/rl/recompute",
+    "GET  /api/db/status",
+    "GET  /api/db/papers",
+    "DELETE /api/db/papers/{arxiv_id}",
+    "GET  /api/db/hypotheses",
+    "PATCH /api/db/hypotheses/{id}",
+    "DELETE /api/db/hypotheses/{id}",
+    "GET  /api/db/experiments",
+    "DELETE /api/db/experiments/{id}",
+    "GET  /api/db/feedback",
 ]
 
 
@@ -224,7 +247,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Request-Id")
             self.send_header("Access-Control-Allow-Credentials", "true")
         if extra_headers:
@@ -297,7 +320,7 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Request-Id")
             self.send_header("Access-Control-Allow-Credentials", "true")
         self.end_headers()
@@ -345,6 +368,49 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/db/status":
+                self._send_json(200, get_database_summary(), req_id)
+                return
+
+            if path in {"/api/db/papers", "/api/db/hypotheses", "/api/db/experiments", "/api/db/feedback"}:
+                try:
+                    limit = int(qs.get("limit", ["50"])[0])
+                    offset = int(qs.get("offset", ["0"])[0])
+                except ValueError:
+                    self._send_json(400, {"error": "limit and offset must be integers."}, req_id)
+                    return
+                if not (1 <= limit <= 100) or offset < 0:
+                    self._send_json(
+                        400,
+                        {"error": "limit must be between 1 and 100 and offset must be >= 0."},
+                        req_id,
+                    )
+                    return
+                status = check_database_status()
+                if not status.get("connected"):
+                    self._send_json(
+                        503,
+                        {
+                            "error": str(status.get("error") or "MySQL database is not configured or unavailable."),
+                            "database": status,
+                        },
+                        req_id,
+                    )
+                    return
+                if path == "/api/db/papers":
+                    rows = list_papers(limit, offset)
+                    self._send_json(200, {"papers": rows, "count": len(rows)}, req_id)
+                elif path == "/api/db/hypotheses":
+                    rows = list_hypotheses(limit, offset)
+                    self._send_json(200, {"hypotheses": rows, "count": len(rows)}, req_id)
+                elif path == "/api/db/experiments":
+                    rows = list_experiments(limit, offset)
+                    self._send_json(200, {"experiments": rows, "count": len(rows)}, req_id)
+                else:
+                    rows = list_feedback(limit, offset)
+                    self._send_json(200, {"feedback": rows, "count": len(rows)}, req_id)
+                return
+
             if path == "/api/arxiv/search":
                 rl_headers = self._check_rate_limit("arxiv", req_id)
                 if rl_headers is None:
@@ -359,14 +425,24 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
                 cat_raw = qs.get("category", ["all"])[0]
-                category = cat_raw if cat_raw in ALLOWED_CATEGORIES else "all"
+                if cat_raw != "all" and cat_raw not in ALLOWED_CATEGORIES:
+                    self._send_json(400, {"error": "Invalid ArXiv category."}, req_id, rl_headers)
+                    return
+                category = cat_raw
                 sort_raw = qs.get("sortBy", ["relevance"])[0]
-                sort_by = sort_raw if sort_raw in ALLOWED_SORT_BY else "relevance"
+                if sort_raw not in ALLOWED_SORT_BY:
+                    self._send_json(400, {"error": "Invalid sortBy parameter."}, req_id, rl_headers)
+                    return
+                sort_by = sort_raw
                 max_raw = qs.get("maxResults", ["8"])[0]
                 try:
                     max_results = int(max_raw)
                 except ValueError:
-                    max_results = 8
+                    self._send_json(400, {"error": "maxResults must be an integer between 1 and 20."}, req_id, rl_headers)
+                    return
+                if not (1 <= max_results <= 20):
+                    self._send_json(400, {"error": "maxResults must be between 1 and 20."}, req_id, rl_headers)
+                    return
 
                 try:
                     papers = search_arxiv_papers(
@@ -449,8 +525,25 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                         rl_headers,
                     )
                     return
+                exp_name = body.get("experimentName")
+                hyp_id = body.get("hypothesisId")
+                if exp_name is not None and (not isinstance(exp_name, str) or len(exp_name) > 255):
+                    self._send_json(400, {"error": "Invalid experimentName."}, req_id, rl_headers)
+                    return
+                if hyp_id is not None and (
+                    not isinstance(hyp_id, int) or isinstance(hyp_id, bool) or hyp_id < 1
+                ):
+                    self._send_json(400, {"error": "hypothesisId must be a positive integer."}, req_id, rl_headers)
+                    return
+                safe_exp_name = exp_name.strip() if isinstance(exp_name, str) and exp_name.strip() else "Sandbox Execution"
+                safe_hyp_id = hyp_id
                 result = execute_python_sandbox(code, _SETTINGS.sandbox)
-                persist_sandbox_execution(code, result)
+                persist_sandbox_execution(
+                    code,
+                    result,
+                    hypothesis_id=safe_hyp_id,
+                    experiment_name=safe_exp_name,
+                )
                 self._send_json(200, result, req_id, rl_headers)
                 return
 
@@ -659,10 +752,12 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                     "strategy": strategy,
                     **raw,
                 }
-                persist_hypothesis(
+                db_id = persist_hypothesis(
                     hypothesis,
                     hypothesis.get("citedArxivIds") if isinstance(hypothesis.get("citedArxivIds"), list) else None,
                 )
+                if db_id is not None:
+                    hypothesis["dbId"] = db_id
                 self._send_json(200, {"hypothesis": hypothesis}, req_id, rl_headers)
                 return
 
@@ -670,10 +765,13 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 query = body.get("query")
                 h = body.get("hypothesis")
                 strategy = body.get("strategy")
+                target_metrics = h.get("targetMetrics")
                 if (
                     not isinstance(query, str)
                     or not (2 <= len(query) <= 500)
                     or not isinstance(h, dict)
+                    or not isinstance(target_metrics, list)
+                    or not all(isinstance(m, str) for m in target_metrics)
                     or strategy not in _VALID_STRATEGIES
                 ):
                     self._send_json(
@@ -974,13 +1072,17 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
                 for ref in raw.get("references", []):
                     if not isinstance(ref, dict):
                         continue
-                    arxiv_id = str(ref.get("arxivId", ""))
+                    raw_arxiv_id = str(ref.get("arxivId", "")).strip()
+                    clean_arxiv_id = re.sub(r"^arxiv:\s*", "", raw_arxiv_id, flags=re.IGNORECASE)
                     safe_url = validate_arxiv_https_url(str(ref.get("url", ""))) or (
-                        f"https://arxiv.org/abs/{urllib.parse.quote(arxiv_id, safe='')}"
+                        f"https://arxiv.org/abs/{urllib.parse.quote(clean_arxiv_id, safe='')}"
+                        if clean_arxiv_id
+                        else ""
                     )
-                    safe_refs.append({**ref, "url": safe_url})
+                    safe_refs.append({**ref, "arxivId": clean_arxiv_id or raw_arxiv_id, "url": safe_url})
 
                 manuscript = {**raw, "references": safe_refs, "generatedAt": _utc_now()}
+                persist_agent_run("manuscript_synthesizer", query, "completed")
                 self._send_json(200, {"manuscript": manuscript}, req_id, rl_headers)
                 return
 
@@ -988,6 +1090,79 @@ class MeridianAPIHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             status, message = format_gemini_error(exc)
             self._send_json(status, {"error": message}, req_id, rl_headers)
+
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        req_id = self._request_id()
+        path = urllib.parse.urlparse(self.path).path
+        match = re.match(r"^/api/db/hypotheses/(\d+)$", path)
+        if not match:
+            self._send_json(404, {"error": f"API route not found: PATCH {path}"}, req_id)
+            return
+        body, ok = self._read_json_body(req_id)
+        if not ok or body is None:
+            return
+        new_status = body.get("status")
+        if new_status not in _VALID_HYPOTHESIS_STATUSES:
+            self._send_json(400, {"error": "Invalid hypothesis status."}, req_id)
+            return
+        status = check_database_status()
+        if not status.get("connected"):
+            self._send_json(
+                503,
+                {"error": str(status.get("error") or "MySQL database is not configured or unavailable."), "database": status},
+                req_id,
+            )
+            return
+        hyp_id = int(match.group(1))
+        try:
+            updated = update_hypothesis_status(hyp_id, new_status)
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc) or "Failed to update hypothesis."}, req_id)
+            return
+        if not updated:
+            self._send_json(404, {"error": "Hypothesis not found."}, req_id)
+            return
+        self._send_json(200, {"updated": True, "id": hyp_id, "status": new_status}, req_id)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        req_id = self._request_id()
+        path = urllib.parse.urlparse(self.path).path
+        paper_match = re.match(r"^/api/db/papers/(.+)$", path)
+        hyp_match = re.match(r"^/api/db/hypotheses/(\d+)$", path)
+        exp_match = re.match(r"^/api/db/experiments/(\d+)$", path)
+        if not (paper_match or hyp_match or exp_match):
+            self._send_json(404, {"error": f"API route not found: DELETE {path}"}, req_id)
+            return
+        status = check_database_status()
+        if not status.get("connected"):
+            self._send_json(
+                503,
+                {"error": str(status.get("error") or "MySQL database is not configured or unavailable."), "database": status},
+                req_id,
+            )
+            return
+        try:
+            if paper_match:
+                arxiv_id = urllib.parse.unquote(paper_match.group(1))
+                if not delete_paper(arxiv_id):
+                    self._send_json(404, {"error": "Paper not found."}, req_id)
+                    return
+                self._send_json(200, {"deleted": True, "arxivId": arxiv_id}, req_id)
+            elif hyp_match:
+                hyp_id = int(hyp_match.group(1))
+                if not delete_hypothesis(hyp_id):
+                    self._send_json(404, {"error": "Hypothesis not found."}, req_id)
+                    return
+                self._send_json(200, {"deleted": True, "id": hyp_id}, req_id)
+            elif exp_match:
+                exp_id = int(exp_match.group(1))
+                if not delete_experiment(exp_id):
+                    self._send_json(404, {"error": "Experiment not found."}, req_id)
+                    return
+                self._send_json(200, {"deleted": True, "id": exp_id}, req_id)
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc) or "Failed to delete record."}, req_id)
 
 
 def create_http_server(host: str = "0.0.0.0", port: int = 8000) -> ThreadingHTTPServer:
@@ -1002,7 +1177,7 @@ def main() -> None:
 
     def _shutdown(signum: int, _frame: Any) -> None:
         logger.info("Received signal %s, shutting down...", signum)
-        server.shutdown()
+        threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)

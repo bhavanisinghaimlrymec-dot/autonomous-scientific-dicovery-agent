@@ -28,8 +28,9 @@ def _request(
         req_headers.setdefault("Content-Type", "application/json")
 
     req = urllib.request.Request(base_url + path, data=data, method=method, headers=req_headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with opener.open(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read().decode("utf-8"))
@@ -94,10 +95,29 @@ class PythonHTTPServerTests(unittest.TestCase):
             self.base_url,
             "POST",
             "/api/sandbox/execute",
-            {"code": "import os\nprint(os.getcwd())"},
+            {"code": "import os\nprint(os.getcwd())", "experimentName": "Blocked check"},
         )
         self.assertEqual(status, 200)
         self.assertTrue(blocked["blocked"])
+
+    def test_db_endpoints_unconfigured(self) -> None:
+        status, db_status = _request(self.base_url, "GET", "/api/db/status")
+        self.assertEqual(status, 200)
+        self.assertFalse(db_status["connected"])
+
+        for path in ("/api/db/papers", "/api/db/hypotheses", "/api/db/experiments", "/api/db/feedback"):
+            status, payload = _request(self.base_url, "GET", path)
+            self.assertEqual(status, 503)
+            self.assertIn("error", payload)
+
+        status, _ = _request(self.base_url, "PATCH", "/api/db/hypotheses/1", {"status": "bad"})
+        self.assertEqual(status, 400)
+
+        status, _ = _request(self.base_url, "PATCH", "/api/db/hypotheses/1", {"status": "supported"})
+        self.assertEqual(status, 503)
+
+        status, _ = _request(self.base_url, "DELETE", "/api/db/papers/2401.00001")
+        self.assertEqual(status, 503)
 
     def test_validation_and_error_responses(self) -> None:
         status, _ = _request(self.base_url, "GET", "/api/unknown")

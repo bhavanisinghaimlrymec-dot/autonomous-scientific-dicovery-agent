@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import json
+import re
 import time
 import urllib.parse
 
@@ -22,7 +23,7 @@ from app.models import (
 )
 from app.security import SlidingWindowRateLimiter, rate_limit_dependency
 from app.services.arxiv import validate_arxiv_https_url
-from app.services.database import persist_feedback, persist_hypothesis
+from app.services.database import persist_agent_run, persist_feedback, persist_hypothesis
 from app.services.gemini import (
     GeminiClient,
     extract_interaction_output_text,
@@ -203,11 +204,13 @@ async def hypothesize(payload: HypothesizeRequest) -> JSONResponse:
             "strategy": payload.strategy,
             **raw,
         }
-        await asyncio.to_thread(
+        db_id = await asyncio.to_thread(
             persist_hypothesis,
             hypothesis,
             hypothesis.get("citedArxivIds") if isinstance(hypothesis.get("citedArxivIds"), list) else None,
         )
+        if db_id is not None:
+            hypothesis["dbId"] = db_id
         return JSONResponse(content={"hypothesis": hypothesis})
     except Exception as exc:  # noqa: BLE001
         status, message = format_gemini_error(exc)
@@ -495,17 +498,21 @@ async def synthesize_draft(payload: SynthesizeDraftRequest) -> JSONResponse:
         for ref in raw.get("references", []):
             if not isinstance(ref, dict):
                 continue
-            arxiv_id = str(ref.get("arxivId", ""))
+            raw_arxiv_id = str(ref.get("arxivId", "")).strip()
+            clean_arxiv_id = re.sub(r"^arxiv:\s*", "", raw_arxiv_id, flags=re.IGNORECASE)
             safe_url = validate_arxiv_https_url(str(ref.get("url", ""))) or (
-                f"https://arxiv.org/abs/{urllib.parse.quote(arxiv_id, safe='')}"
+                f"https://arxiv.org/abs/{urllib.parse.quote(clean_arxiv_id, safe='')}"
+                if clean_arxiv_id
+                else ""
             )
-            safe_refs.append({**ref, "url": safe_url})
+            safe_refs.append({**ref, "arxivId": clean_arxiv_id or raw_arxiv_id, "url": safe_url})
 
         manuscript = {
             **raw,
             "references": safe_refs,
             "generatedAt": _dt.datetime.now(_dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+        await asyncio.to_thread(persist_agent_run, "manuscript_synthesizer", payload.query, "completed")
         return JSONResponse(content={"manuscript": manuscript})
     except Exception as exc:  # noqa: BLE001
         status, message = format_gemini_error(exc)
